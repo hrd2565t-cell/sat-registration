@@ -2,14 +2,19 @@
 
 import { useState, useMemo, Suspense } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { Header } from "@/components/layout/header";
 import { AppHeaderNav } from "@/components/layout/app-header-nav";
-import { useAlumniStore, searchTrainees, type TraineeSearchResult } from "@/lib/alumni-store";
+import {
+  useAlumniStore,
+  searchTrainees,
+  type HistoricalTrainee,
+  type TraineeSearchResult,
+} from "@/lib/alumni-store";
 import { useCourses } from "@/lib/courses-store";
 import { useIsAdmin } from "@/lib/admin-auth";
 import { PersonnelPassportModal } from "@/components/alumni/personnel-passport-modal";
 import { DigitalPassModal } from "@/components/alumni/digital-pass-modal";
+import { DutyRecordModal } from "@/components/alumni/duty-record-modal";
 import { TraineePortalModal } from "@/components/alumni/trainee-portal-modal";
 
 export default function HomePage() {
@@ -22,7 +27,7 @@ export default function HomePage() {
 
 function HomeContent() {
   const isAdmin = useIsAdmin();
-  const { trainees } = useAlumniStore();
+  const { trainees, addDutyRecord, verifyDutyRecord, deleteTrainee } = useAlumniStore();
   const { courses } = useCourses();
 
   // Search state inside the Alumni card
@@ -31,6 +36,8 @@ function HomeContent() {
   const [searchResults, setSearchResults] = useState<TraineeSearchResult[] | null>(null);
   const [passportIdCard, setPassportIdCard] = useState<string | null>(null);
   const [digitalPassIdCard, setDigitalPassIdCard] = useState<string | null>(null);
+  const [dutyTargetTrainee, setDutyTargetTrainee] = useState<HistoricalTrainee | null>(null);
+  const [dutyReturnPassportKey, setDutyReturnPassportKey] = useState<string | null>(null);
   const [isTraineePortalOpen, setIsTraineePortalOpen] = useState(false);
 
   // Active courses count
@@ -427,10 +434,33 @@ function HomeContent() {
           idCard={passportIdCard}
           allTrainees={trainees}
           onClose={() => setPassportIdCard(null)}
-          onAddDuty={() => {}}
+          onAddDuty={(t) => {
+            setDutyReturnPassportKey(passportIdCard);
+            setPassportIdCard(null);
+            setDutyTargetTrainee(t);
+          }}
+          onVerifyDuty={(dutyId) => verifyDutyRecord(dutyId)}
           onOpenDigitalPass={(id) => {
             setPassportIdCard(null);
             setDigitalPassIdCard(id);
+          }}
+          onDeleteTrainee={(id) => deleteTrainee(id)}
+          isAdmin={isAdmin}
+        />
+      )}
+
+      {dutyTargetTrainee && (
+        <DutyRecordModal
+          trainee={dutyTargetTrainee}
+          onClose={() => {
+            setDutyTargetTrainee(null);
+            if (dutyReturnPassportKey) {
+              setPassportIdCard(dutyReturnPassportKey);
+              setDutyReturnPassportKey(null);
+            }
+          }}
+          onSave={(dutyData) => {
+            addDutyRecord(dutyTargetTrainee.id, dutyData);
           }}
           isAdmin={isAdmin}
         />
