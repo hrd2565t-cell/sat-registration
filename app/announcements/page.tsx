@@ -1,7 +1,6 @@
 "use client";
 
 import { Suspense, useMemo, useState } from "react";
-import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Header } from "@/components/layout/header";
@@ -10,10 +9,26 @@ import { useCourses } from "@/lib/courses-store";
 import {
   sortCoursesChronologically,
   getCourseScheduleDates,
-  type Course,
   type CourseAnnouncementFile,
 } from "@/lib/courses";
 import { PdfPreviewModal } from "@/components/ui/pdf-preview-modal";
+
+function hasCourseAnnouncement(
+  file?: CourseAnnouncementFile | null
+): file is CourseAnnouncementFile {
+  return Boolean(file && (file.dataUrl || file.storagePath));
+}
+
+function formatUploadedDateThai(uploadedAt?: string): string | null {
+  if (!uploadedAt) return null;
+  const date = new Date(uploadedAt);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString("th-TH", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 export default function AnnouncementsPage() {
   return (
@@ -43,25 +58,27 @@ function AnnouncementsContent() {
   const filteredCourses = useMemo(() => {
     const q = search.trim().toLowerCase();
     return sortedCourses.filter((course) => {
-      const hasAnnouncement = Boolean(course.announcementFile?.dataUrl);
+      const hasAnnouncement = hasCourseAnnouncement(course.announcementFile);
       if (statusFilter === "published" && !hasAnnouncement) return false;
       if (statusFilter === "pending" && hasAnnouncement) return false;
 
       if (!q) return true;
+      const schedule = getCourseScheduleDates(course, courses);
       return (
         course.title.toLowerCase().includes(q) ||
         (course.shortTitle && course.shortTitle.toLowerCase().includes(q)) ||
         course.location.toLowerCase().includes(q) ||
         course.date.toLowerCase().includes(q) ||
+        schedule.resultDate.toLowerCase().includes(q) ||
         String(course.id).includes(q)
       );
     });
-  }, [search, sortedCourses, statusFilter]);
+  }, [search, sortedCourses, statusFilter, courses]);
 
   const stats = useMemo(() => {
     let publishedCount = 0;
     sortedCourses.forEach((c) => {
-      if (c.announcementFile?.dataUrl) publishedCount++;
+      if (hasCourseAnnouncement(c.announcementFile)) publishedCount++;
     });
     return {
       total: sortedCourses.length,
@@ -187,9 +204,14 @@ function AnnouncementsContent() {
         {/* Course Announcements List */}
         <div className="space-y-4">
           {filteredCourses.map((course) => {
-            const hasAnnouncement = Boolean(course.announcementFile?.dataUrl);
+            const announcementFile = course.announcementFile;
+            const hasAnnouncement = hasCourseAnnouncement(announcementFile);
             const schedule = getCourseScheduleDates(course, courses);
             const isHighlight = initialCourseId === String(course.id);
+            const resultDateText = schedule.resultDate?.trim() || "ตามประกาศของ กกท.";
+            const uploadedDateText = hasAnnouncement
+              ? formatUploadedDateThai(announcementFile.uploadedAt)
+              : null;
 
             return (
               <div
@@ -238,26 +260,52 @@ function AnnouncementsContent() {
                         <span>👥</span>
                         <span>ความจุเปิดรับ: {course.seats}</span>
                       </span>
-                      <span className="flex items-center gap-1 text-[#1e3a8a] font-medium">
-                        <span>📢</span>
-                        <span>
-                          {hasAnnouncement
-                            ? `ประกาศผลเมื่อ: ${new Date(course.announcementFile!.uploadedAt).toLocaleDateString("th-TH")}`
-                            : `กำหนดการประกาศผล: ${schedule.resultDate}`}
-                        </span>
-                      </span>
                     </div>
 
-                    {/* Published PDF Metadata Box */}
-                    {hasAnnouncement && (
-                      <div className="mt-2 flex flex-wrap items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50/60 p-2.5 text-xs text-emerald-950">
-                        <span className="text-base">📄</span>
-                        <div className="flex-1 min-w-[200px]">
-                          <p className="font-bold line-clamp-1">
-                            เอกสารประกาศ: {course.announcementFile!.name}
+                    {/* Callout Banner: Pending Result Date vs Published PDF */}
+                    {!hasAnnouncement ? (
+                      <div className="mt-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5 rounded-xl border border-amber-300 border-l-4 border-l-amber-500 bg-gradient-to-r from-amber-50 via-amber-50/80 to-orange-50/40 px-3.5 py-2.5 shadow-2xs">
+                        <div
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 border border-amber-300/70 text-lg"
+                          aria-hidden="true"
+                        >
+                          📢
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                            <span className="text-xs font-bold text-amber-900">
+                              กำหนดการประกาศผล:
+                            </span>
+                            <span className="text-sm sm:text-base font-extrabold text-[#16265E] tracking-tight">
+                              {resultDateText}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-amber-900/80 leading-snug">
+                            ประกาศรายชื่อผู้มีสิทธิ์เข้ารับการฝึกอบรม (ตัวจริงและสำรอง) ทางหน้านี้และแจ้งผลผ่านอีเมล
                           </p>
-                          <p className="text-[10px] text-emerald-800">
-                            ฉบับสแกนลงนามโดยผู้ว่าการ กกท. · ขนาดไฟล์ {course.announcementFile!.fileSize || "PDF"}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-xl border border-emerald-200 border-l-4 border-l-emerald-600 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950 shadow-2xs">
+                        <div
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 border border-emerald-300/70 text-base"
+                          aria-hidden="true"
+                        >
+                          📄
+                        </div>
+                        <div className="flex-1 min-w-[200px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-bold line-clamp-1">
+                              เอกสารประกาศ: {announcementFile.name}
+                            </p>
+                            {uploadedDateText && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[10.5px] font-bold text-emerald-900">
+                                📢 ประกาศผลเมื่อ {uploadedDateText}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[10.5px] text-emerald-800">
+                            ฉบับสแกนลงนามโดยผู้ว่าการ กกท. · ขนาดไฟล์ {announcementFile.fileSize || "PDF"}
                           </p>
                         </div>
                       </div>
@@ -272,7 +320,7 @@ function AnnouncementsContent() {
                           type="button"
                           onClick={() =>
                             setPreviewFile({
-                              file: course.announcementFile!,
+                              file: announcementFile,
                               courseId: course.id,
                               courseTitle: course.title,
                             })
@@ -285,7 +333,7 @@ function AnnouncementsContent() {
 
                         <a
                           href={`/api/announcements/${course.id}?download=1`}
-                          download={course.announcementFile!.name}
+                          download={announcementFile.name}
                           className="flex-1 lg:flex-initial inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-900 shadow-2xs transition hover:bg-emerald-100 active:scale-95"
                         >
                           <span>⬇️</span>
@@ -324,7 +372,7 @@ function AnnouncementsContent() {
             <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-12 text-center">
               <span className="text-3xl">📭</span>
               <p className="mt-2 text-sm font-bold text-gray-800">ไม่พบหลักสูตรตามเงื่อนไขที่เลือก</p>
-              <p className="text-xs text-gray-500">กรุณาลองเปลี่ยนคำค้นหา หรือเลือกตัวกรองสถานะเป็น "ทั้งหมด"</p>
+              <p className="text-xs text-gray-500">กรุณาลองเปลี่ยนคำค้นหา หรือเลือกตัวกรองสถานะเป็น &ldquo;ทั้งหมด&rdquo;</p>
             </div>
           )}
         </div>
