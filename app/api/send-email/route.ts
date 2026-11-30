@@ -46,7 +46,7 @@ function buildEmailHtml(data: SendApplicationEmailRequest, siteUrl: string): str
   const safeCourseDate = escapeHtml(data.courseDate);
   const safeCourseLocation = escapeHtml(data.courseLocation);
   const safeAffiliation = escapeHtml(data.affiliation);
-  const statusUrl = `${siteUrl}/status?id=${encodeURIComponent(data.idCard.replace(/\D/g, ""))}`;
+  const statusUrl = `${siteUrl}/status?ref=${encodeURIComponent(data.ref)}`;
   const receiptUrl = `${siteUrl}/print/receipt?ref=${encodeURIComponent(data.ref)}`;
   const dateStr = new Intl.DateTimeFormat("th-TH", {
     dateStyle: "long",
@@ -469,10 +469,7 @@ export async function POST(request: Request) {
     emailCooldownMap.set(rateKey, nowMs);
 
     const siteUrl = (
-      process.env.NEXT_PUBLIC_SITE_URL ||
-      (process.env.VERCEL_PROJECT_PRODUCTION_URL
-        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-        : "https://sat-registration.vercel.app")
+      process.env.NEXT_PUBLIC_SITE_URL || "https://www.sat-registration.com"
     ).replace(/\/$/, "");
 
     const emailHtml = buildEmailHtml(

@@ -271,7 +271,10 @@ export async function PATCH(request: Request) {
 
     const requestOrigin = new URL(request.url).origin;
     const siteUrl = (
-      process.env.NEXT_PUBLIC_SITE_URL || requestOrigin
+      process.env.NEXT_PUBLIC_SITE_URL ||
+      (requestOrigin.includes("vercel.app")
+        ? "https://www.sat-registration.com"
+        : requestOrigin)
     ).replace(/\/+$/, "");
 
     const emailNotification = updatedClaim.email

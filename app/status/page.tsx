@@ -605,8 +605,10 @@ function StatusContent() {
   const mounted = useMounted();
   const initialId = (searchParams.get("id") ?? "").replace(/\D/g, "");
   const initialValid = initialId.length === 13;
+  const initialRef = (searchParams.get("ref") ?? "").trim();
   const [idValue, setIdValue] = useState(initialValid ? initialId : "");
   const [searchedId, setSearchedId] = useState(initialValid ? initialId : "");
+  const [searchedRef, setSearchedRef] = useState(initialValid ? "" : initialRef);
   const [isSyncing, setIsSyncing] = useState(true);
   const [digitalPassOpen, setDigitalPassOpen] = useState(false);
   const [error, setError] = useState("");
@@ -614,7 +616,6 @@ function StatusContent() {
 
   useEffect(() => {
     let active = true;
-    setIsSyncing(true);
     refreshApplicationsFromCloud().finally(() => {
       if (active) setIsSyncing(false);
     });
@@ -625,10 +626,17 @@ function StatusContent() {
 
   const results = searchedId
     ? getApplicationsByIdCard(applications, searchedId)
-    : [];
+    : searchedRef
+      ? applications.filter(
+          (app) => app.ref === searchedRef || app.receiptNo === searchedRef
+        )
+      : [];
 
-  const hasAlumniRecord = searchedId
-    ? trainees.some((t) => t.idCard.replace(/\D/g, "") === searchedId)
+  const hasActiveQuery = Boolean(searchedId || searchedRef);
+  const effectiveIdForBadge =
+    searchedId || (results[0]?.idCard.replace(/\D/g, "") ?? "");
+  const hasAlumniRecord = effectiveIdForBadge
+    ? trainees.some((t) => t.idCard.replace(/\D/g, "") === effectiveIdForBadge)
     : false;
 
   const executeSearch = useCallback((rawInput: string) => {
@@ -644,6 +652,7 @@ function StatusContent() {
       return;
     }
     setError("");
+    setSearchedRef("");
     setSearchedId(digits);
     setIsSyncing(true);
     refreshApplicationsFromCloud().finally(() => {
@@ -715,7 +724,7 @@ function StatusContent() {
         </div>
 
         <div ref={resultsRef} className="mt-5 scroll-mt-24 space-y-4">
-          {!searchedId && (
+          {!hasActiveQuery && (
             <Card
               padding="none"
               radius="lg"
@@ -733,7 +742,7 @@ function StatusContent() {
           )}
 
           {/* Digital Badge E-Badge Card if trainee is found in SAT records */}
-          {searchedId && hasAlumniRecord && (
+          {effectiveIdForBadge && hasAlumniRecord && (
             <div className="rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50/90 via-orange-50/70 to-blue-50/80 p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 animate-in fade-in">
               <div className="flex items-center gap-3 text-center sm:text-left">
                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-400 text-2xl text-[#1a1438] shadow-xs">
@@ -762,7 +771,7 @@ function StatusContent() {
           )}
 
           {/* Loading state while syncing from Supabase Cloud */}
-          {searchedId && results.length === 0 && isSyncing && (
+          {hasActiveQuery && results.length === 0 && isSyncing && (
             <Card
               padding="none"
               radius="lg"
@@ -777,7 +786,7 @@ function StatusContent() {
             </Card>
           )}
 
-          {searchedId && results.length === 0 && !isSyncing && mounted && (
+          {hasActiveQuery && results.length === 0 && !isSyncing && mounted && (
             <Card
               padding="none"
               radius="lg"
@@ -785,7 +794,9 @@ function StatusContent() {
             >
               <div className="px-4 py-8 text-center space-y-2">
                 <p className="text-[13px] font-semibold text-[#111827]">
-                  ไม่พบข้อมูลการสมัครในรอบปัจจุบันสำหรับเลขบัตรนี้
+                  {searchedId
+                    ? "ไม่พบข้อมูลการสมัครในรอบปัจจุบันสำหรับเลขบัตรนี้"
+                    : "ไม่พบข้อมูลการสมัครตามรหัสอ้างอิงนี้"}
                 </p>
                 <p className="text-[11px] leading-relaxed text-[#6b7280] max-w-md mx-auto">
                   หากท่านเป็นผู้ผ่านการอบรมในปีก่อนๆ หรือไม่มีการบันทึกเลขบัตรประชาชนไว้ในอดีต ท่านสามารถค้นหาประวัติจากชื่อ-นามสกุลได้
@@ -875,9 +886,9 @@ function StatusContent() {
       </main>
 
       {/* Digital Pass Modal */}
-      {digitalPassOpen && searchedId && (
+      {digitalPassOpen && effectiveIdForBadge && (
         <DigitalPassModal
-          idCard={searchedId}
+          idCard={effectiveIdForBadge}
           allTrainees={trainees}
           onClose={() => setDigitalPassOpen(false)}
         />

@@ -3,12 +3,10 @@
 import { useSyncExternalStore } from "react";
 import rawRealTrainees from "@/data/alumni.json";
 import {
-  parseThaiFullName,
   getCoreNameKey,
   evaluateNameMatch,
   standardizeAllTrainees,
   smartInferAffiliationGroup,
-  type AffiliationMatchResult,
 } from "./smart-name-engine";
 import { isSupabaseConfigured, getSupabaseClient } from "./supabase/client";
 import {
@@ -520,7 +518,17 @@ export async function refreshAlumniFromCloud(): Promise<number> {
     return 0;
   } finally {
     hasLoadedFromCloud = true;
+    emit();
   }
+}
+
+export function useAlumniCloudLoaded(): boolean {
+  hydrate();
+  return useSyncExternalStore(
+    onStoreChange,
+    hasAlumniLoadedFromCloud,
+    () => false
+  );
 }
 
 export function useAlumniStore() {

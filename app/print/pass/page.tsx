@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import QRCode from "qrcode";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
   useApplications,
@@ -35,10 +36,11 @@ function PassPrintView() {
   const { courses } = useCourses();
   const autoPrintTriggeredRef = useRef(false);
 
-  const record = (ref
+  const record = ref
     ? applications.find((app) => app.ref === ref || app.receiptNo === ref) ||
       getApplicationByRef(ref)
-    : undefined) || getLatestApplication(applications);
+    : getLatestApplication(applications);
+  const isApproved = record?.status === "approved";
 
   const course = courses.find((c) => c.id === record?.courseId);
   const photoDoc =
@@ -47,54 +49,83 @@ function PassPrintView() {
     ) ??
     record?.documents?.find((d) => d.kind === "photo" && Boolean(d.dataUrl)) ??
     record?.documents?.find((d) => d.kind === "photo");
-  const [loadedPhotoUrl, setLoadedPhotoUrl] = useState<string | null>(null);
+  const photoKey = photoDoc
+    ? `${photoDoc.id ?? ""}:${photoDoc.name ?? ""}:${photoDoc.dataUrl ?? ""}`
+    : "";
+  const inlinePhotoDataUrl = photoDoc?.dataUrl?.startsWith("data:")
+    ? photoDoc.dataUrl
+    : null;
+  const [loadedPhoto, setLoadedPhoto] = useState<{ key: string; url: string } | null>(null);
+  const resolvedAsyncPhotoUrl =
+    loadedPhoto && loadedPhoto.key === photoKey ? loadedPhoto.url : null;
+  const [qrDataUrl, setQrDataUrl] = useState<string>("");
+
+  useEffect(() => {
+    if (!record?.ref || !isApproved) return;
+    const qrOrigin =
+      typeof window !== "undefined" && !window.location.origin.includes("vercel.app")
+        ? window.location.origin
+        : "https://www.sat-registration.com";
+    const targetUrl = `${qrOrigin}/status?ref=${encodeURIComponent(record.ref)}`;
+    QRCode.toDataURL(targetUrl, {
+      width: 200,
+      margin: 1,
+      color: {
+        dark: "#16265E",
+        light: "#FFFFFF",
+      },
+    })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => setQrDataUrl(""));
+  }, [record?.ref, isApproved]);
 
   useEffect(() => {
     let active = true;
-    if (!photoDoc) {
-      setLoadedPhotoUrl(null);
+    if (!photoDoc || inlinePhotoDataUrl) {
       return;
     }
-    if (photoDoc.dataUrl?.startsWith("data:")) {
-      setLoadedPhotoUrl(photoDoc.dataUrl);
-      return;
-    }
-    if (typeof window !== "undefined") {
-      const cached = sessionStorage.getItem(`sat-doc-${photoDoc.id}`);
-      if (cached) {
-        setLoadedPhotoUrl(cached);
-        return;
-      }
-    }
+    const targetKey = photoKey;
+    const docId = photoDoc.id;
+    const docName = photoDoc.name;
+    const docDataUrl = photoDoc.dataUrl;
+
     (async () => {
-      if (photoDoc.id) {
-        const localDoc = await getDocumentFromStorage(photoDoc.id, photoDoc.name);
-        if (active && localDoc?.dataUrl) {
-          setLoadedPhotoUrl(localDoc.dataUrl);
+      if (typeof window !== "undefined") {
+        const cached = sessionStorage.getItem(`sat-doc-${docId}`);
+        if (active && cached) {
+          setLoadedPhoto({ key: targetKey, url: cached });
           return;
         }
       }
-      if (photoDoc.dataUrl) {
-        const resolved = await resolveSupabaseDocumentUrl(photoDoc.dataUrl);
+      if (docId) {
+        const localDoc = await getDocumentFromStorage(docId, docName);
+        if (active && localDoc?.dataUrl) {
+          setLoadedPhoto({ key: targetKey, url: localDoc.dataUrl });
+          return;
+        }
+      }
+      if (docDataUrl) {
+        const resolved = await resolveSupabaseDocumentUrl(docDataUrl);
         if (active && resolved) {
-          setLoadedPhotoUrl(resolved);
+          setLoadedPhoto({ key: targetKey, url: resolved });
         }
       }
     })();
     return () => {
       active = false;
     };
-  }, [photoDoc?.id, photoDoc?.name, photoDoc?.dataUrl]);
+  }, [photoDoc, photoKey, inlinePhotoDataUrl]);
 
   const photoSrc =
-    loadedPhotoUrl ||
-    (photoDoc?.dataUrl?.startsWith("data:") ? photoDoc.dataUrl : null) ||
+    inlinePhotoDataUrl ||
+    resolvedAsyncPhotoUrl ||
     "/assets/avatar-placeholder.svg";
 
   useEffect(() => {
-    if (!record || autoPrintTriggeredRef.current) return;
-    const photoReady = !photoDoc || Boolean(loadedPhotoUrl) || Boolean(photoDoc.dataUrl?.startsWith("data:"));
-    const delayMs = photoReady ? 450 : 1200;
+    if (!record || !isApproved || autoPrintTriggeredRef.current) return;
+    const photoReady = !photoDoc || Boolean(inlinePhotoDataUrl || resolvedAsyncPhotoUrl);
+    const qrReady = Boolean(qrDataUrl);
+    const delayMs = photoReady && qrReady ? 450 : 1200;
     const timer = setTimeout(() => {
       if (!autoPrintTriggeredRef.current) {
         autoPrintTriggeredRef.current = true;
@@ -102,7 +133,7 @@ function PassPrintView() {
       }
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [record, photoDoc, loadedPhotoUrl]);
+  }, [record, isApproved, photoDoc, inlinePhotoDataUrl, resolvedAsyncPhotoUrl, qrDataUrl]);
 
   if (!record) {
     if (!mounted || !cloudLoaded) {
@@ -127,13 +158,39 @@ function PassPrintView() {
     );
   }
 
+  if (!isApproved) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f8fafc] p-6 text-center">
+        <div className="max-w-md rounded-2xl border border-amber-200 bg-white p-6 shadow-sm space-y-3">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 text-2xl">
+            ⏳
+          </div>
+          <h1 className="text-base font-bold text-[#16265E]">
+            ยังไม่สามารถพิมพ์ใบยืนยันสิทธิ์ได้
+          </h1>
+          <p className="text-xs leading-relaxed text-gray-600">
+            เอกสารใบยืนยันสิทธิ์เข้ารับการฝึกอบรมออกให้เฉพาะผู้สมัครที่ผ่านการคัดเลือก (ตัวจริง) แล้วเท่านั้น
+          </p>
+          <div className="pt-1 flex items-center justify-center gap-3">
+            <Link
+              href={`/status?ref=${encodeURIComponent(record.ref)}`}
+              className="inline-flex h-8 items-center rounded-lg bg-[#16265E] px-4 text-xs font-semibold text-white hover:bg-[#1e3a8a]"
+            >
+              กลับหน้าตรวจสอบสถานะ
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#525659] py-0 sm:py-8 print:bg-white print:py-0">
       {/* Floating Toolbar */}
       <div className="sticky top-0 z-50 flex items-center justify-between border-b border-[#323639] bg-[#323639] px-4 py-2.5 text-white shadow-md print:hidden">
         <div className="flex items-center gap-2">
           <Link
-            href={`/status?id=${record.idCard}`}
+            href={`/status?ref=${encodeURIComponent(record.ref)}`}
             className="inline-flex items-center gap-1 text-[12px] text-[#9ca3af] hover:text-white"
           >
             <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor">
@@ -241,11 +298,11 @@ function PassPrintView() {
           <div className="mt-3 grid grid-cols-2 gap-3 text-[11.5px]">
             <div className="flex items-start gap-2">
               <span className="font-semibold text-[#1e3a8a]">ช่วงเวลาอบรม:</span>
-              <span className="font-medium text-[#111827]">{course?.date || "15-20 พ.ค. 2569"}</span>
+              <span className="font-medium text-[#111827]">{course?.date || "ตามกำหนดการของ กกท."}</span>
             </div>
             <div className="flex items-start gap-2">
               <span className="font-semibold text-[#1e3a8a]">สถานที่อบรม:</span>
-              <span className="font-medium text-[#111827]">{course?.location || "ศูนย์ฝึกกีฬาแห่งชาติ"}</span>
+              <span className="font-medium text-[#111827]">{course?.location || "ตามประกาศของ กกท."}</span>
             </div>
           </div>
         </div>
@@ -255,7 +312,7 @@ function PassPrintView() {
           <p className="font-bold text-[#111827]">ข้อปฏิบัติในการรายงานตัว:</p>
           <ul className="mt-1 list-inside list-disc space-y-0.5">
             <li>โปรดนำเอกสารฉบับนี้พร้อมบัตรประจำตัวประชาชนฉบับจริงมาแสดงในวันรายงานตัว</li>
-            <li>กรุณาแต่งกายด้วยชุดสุภาพหรือเครื่องแบบตามระเบียบของสถาบันวิทยาการกีฬา</li>
+            <li>กรุณาแต่งกายด้วยชุดสุภาพหรือเครื่องแบบตามระเบียบของกองพัฒนาบุคลากรกีฬา การกีฬาแห่งประเทศไทย</li>
             <li>รายงานตัวก่อนเวลาเริ่มการอบรมอย่างน้อย 30 นาที</li>
           </ul>
         </div>
@@ -263,18 +320,27 @@ function PassPrintView() {
         {/* Verification Footer & Stamp */}
         <div className="mt-7 flex items-end justify-between border-t border-[#e2e8f0] pt-6">
           <div className="flex items-center gap-3">
-            <div className="relative h-24 w-24 shrink-0 rounded-lg border border-[#cbd5e1] p-1 shadow-sm">
-              <Image
-                src="/assets/qr-receipt.png"
-                alt="Event Check-in QR"
-                fill
-                className="object-contain p-1"
-              />
+            <div className="relative flex h-24 w-24 shrink-0 items-center justify-center rounded-lg border border-[#cbd5e1] bg-white p-1 shadow-sm">
+              {qrDataUrl ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={qrDataUrl}
+                  alt="QR Code สำหรับตรวจสอบสิทธิ์การเข้าอบรม"
+                  className="h-full w-full object-contain"
+                />
+              ) : (
+                <Image
+                  src="/assets/qr-receipt.png"
+                  alt="Event Check-in QR"
+                  fill
+                  className="object-contain p-1"
+                />
+              )}
             </div>
             <div className="text-[9.5px] leading-relaxed text-[#6b7280]">
               <p className="font-bold text-[#111827]">QR Code เช็กชื่อหน้างาน</p>
-              <p>ใช้สแกนลงทะเบียนเข้าร่วมอบรม ณ จุดลงทะเบียน</p>
-              <p className="mt-1">ยืนยันผลเมื่อ: {formatThaiDate(record.submittedAt, true)}</p>
+              <p>ใช้สแกนตรวจสอบสถานะผู้มีสิทธิ์เข้าอบรม ณ จุดลงทะเบียน</p>
+              <p className="mt-1">ยืนยันผลเมื่อ: {formatThaiDate(record.reviewedAt || record.submittedAt, true)}</p>
             </div>
           </div>
 

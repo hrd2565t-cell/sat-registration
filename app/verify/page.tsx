@@ -1,12 +1,34 @@
 "use client";
 
-import { Suspense, useState, useEffect, useRef } from "react";
+import { Suspense, useCallback, useState, useEffect, useRef, useSyncExternalStore } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Header } from "@/components/layout/header";
 import { AppHeaderNav } from "@/components/layout/app-header-nav";
-import { useAlumniStore, getTraineePassport, searchTrainees, type HistoricalTrainee, type TraineeSearchResult } from "@/lib/alumni-store";
+import {
+  useAlumniStore,
+  useAlumniCloudLoaded,
+  getTraineePassport,
+  searchTrainees,
+  type TraineeSearchResult,
+} from "@/lib/alumni-store";
+
+interface QrScannerInstance {
+  isScanning: boolean;
+  stop: () => Promise<void>;
+  clear: () => Promise<void> | void;
+}
+
+const emptySubscribe = () => () => {};
+
+function useMounted() {
+  return useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+}
 
 export default function VerifyPage() {
   return (
@@ -26,6 +48,8 @@ function VerifyContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { trainees } = useAlumniStore();
+  const cloudLoaded = useAlumniCloudLoaded();
+  const mounted = useMounted();
 
   const searchQuery =
     searchParams.get("q") ||
@@ -41,7 +65,7 @@ function VerifyContent() {
 
   // Scanner container ref
   const scannerContainerId = "sat-qr-reader";
-  const html5QrCodeRef = useRef<any>(null);
+  const html5QrCodeRef = useRef<QrScannerInstance | null>(null);
 
   // Flexible candidate search (by Name, ID card, or Cert No)
   const candidateMatches: TraineeSearchResult[] = searchQuery
@@ -55,38 +79,75 @@ function VerifyContent() {
       : searchQuery;
 
   const passport = targetId ? getTraineePassport(targetId, trainees) : null;
+  const passportCleanIdCard = passport
+    ? passport.primary.idCard.replace(/\D/g, "")
+    : "";
 
   // Cleanup scanner on unmount or mode change
-  const stopScanner = async () => {
-    if (html5QrCodeRef.current) {
-      try {
-        if (html5QrCodeRef.current.isScanning) {
-          await html5QrCodeRef.current.stop();
-        }
-        await html5QrCodeRef.current.clear();
-      } catch (err) {
-        // ignore
+  const stopScanner = useCallback(async () => {
+    const scanner = html5QrCodeRef.current;
+    if (!scanner) return;
+    html5QrCodeRef.current = null;
+    try {
+      if (scanner.isScanning) {
+        await scanner.stop();
       }
-      html5QrCodeRef.current = null;
+      await scanner.clear();
+    } catch {
+      // ignore
+    } finally {
       setIsScanning(false);
     }
-  };
+  }, []);
+
+  // Handle scanned text
+  const handleQrDecoded = useCallback(
+    (decodedText: string) => {
+      void stopScanner();
+
+      // Check if decoded text is a URL with idCard parameter
+      let targetQueryId = "";
+      try {
+        if (decodedText.startsWith("http")) {
+          const url = new URL(decodedText);
+          targetQueryId =
+            url.searchParams.get("idCard") || url.searchParams.get("id") || "";
+        }
+      } catch {
+        // not a full URL
+      }
+
+      if (!targetQueryId) {
+        // Maybe raw 13 digits or raw ID
+        const digits = decodedText.replace(/\D/g, "");
+        if (digits.length === 13) {
+          targetQueryId = digits;
+        } else {
+          targetQueryId = decodedText.trim();
+        }
+      }
+
+      if (targetQueryId) {
+        router.push(`/verify?idCard=${encodeURIComponent(targetQueryId)}`);
+      } else {
+        setScannerError(
+          `QR Code ไม่ถูกต้องหรือไม่ใช่ข้อมูลบุคลากร กกท.: ${decodedText}`
+        );
+      }
+    },
+    [router, stopScanner]
+  );
 
   useEffect(() => {
     return () => {
-      stopScanner();
+      void stopScanner();
     };
-  }, []);
+  }, [stopScanner]);
 
   // Initialize camera scanner when activeMode === 'camera' and not showing a verified dossier
   useEffect(() => {
-    if (searchQuery) {
-      stopScanner();
-      return;
-    }
-
-    if (activeMode !== "camera") {
-      stopScanner();
+    if (searchQuery || activeMode !== "camera") {
+      void stopScanner();
       return;
     }
 
@@ -100,7 +161,7 @@ function VerifyContent() {
         await stopScanner();
 
         const qrCodeScanner = new Html5Qrcode(scannerContainerId);
-        html5QrCodeRef.current = qrCodeScanner;
+        html5QrCodeRef.current = qrCodeScanner as unknown as QrScannerInstance;
 
         const config = {
           fps: 10,
@@ -124,7 +185,7 @@ function VerifyContent() {
           setIsScanning(true);
           setScannerError("");
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.warn("Camera start error:", err);
         if (isMounted) {
           setScannerError(
@@ -136,47 +197,15 @@ function VerifyContent() {
     };
 
     const timer = setTimeout(() => {
-      startScanner();
+      void startScanner();
     }, 300);
 
     return () => {
       isMounted = false;
       clearTimeout(timer);
-      stopScanner();
+      void stopScanner();
     };
-  }, [activeMode, searchQuery]);
-
-  // Handle scanned text
-  const handleQrDecoded = (decodedText: string) => {
-    stopScanner();
-
-    // Check if decoded text is a URL with idCard parameter
-    let targetId = "";
-    try {
-      if (decodedText.startsWith("http")) {
-        const url = new URL(decodedText);
-        targetId = url.searchParams.get("idCard") || url.searchParams.get("id") || "";
-      }
-    } catch {
-      // not a full URL
-    }
-
-    if (!targetId) {
-      // Maybe raw 13 digits or raw ID
-      const digits = decodedText.replace(/\D/g, "");
-      if (digits.length === 13) {
-        targetId = digits;
-      } else {
-        targetId = decodedText.trim();
-      }
-    }
-
-    if (targetId) {
-      router.push(`/verify?idCard=${encodeURIComponent(targetId)}`);
-    } else {
-      setScannerError(`QR Code ไม่ถูกต้องหรือไม่ใช่ข้อมูลบุคลากร กกท.: ${decodedText}`);
-    }
-  };
+  }, [activeMode, searchQuery, stopScanner, handleQrDecoded]);
 
   // Handle file upload
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -188,7 +217,7 @@ function VerifyContent() {
       const html5Qr = new Html5Qrcode("sat-qr-file-reader");
       const decodedText = await html5Qr.scanFile(file, true);
       handleQrDecoded(decodedText);
-    } catch (err) {
+    } catch {
       setScannerError("ไม่พบ QR Code ในรูปภาพที่อัปโหลด กรุณาลองใหม่อีกครั้ง");
     }
   };
@@ -357,11 +386,11 @@ function VerifyContent() {
                         🆔 รหัสบุคลากร: {passport.primary.personnelId}
                       </span>
                     )}
-                    {passport.primary.idCard.replace(/\D/g, "").length === 13 && (
+                    {passportCleanIdCard.length === 13 && (
                       <span>
                         เลขประจำตัวประชาชน:{" "}
                         <strong>
-                          {`${passport.primary.idCard.slice(0, 1)}-${passport.primary.idCard.slice(1, 5)}-XXXXX-${passport.primary.idCard.slice(10, 12)}-${passport.primary.idCard.slice(12)}`}
+                          {`${passportCleanIdCard.slice(0, 1)}-${passportCleanIdCard.slice(1, 5)}-XXXXX-${passportCleanIdCard.slice(10, 12)}-${passportCleanIdCard.slice(12)}`}
                         </strong>
                       </span>
                     )}
@@ -489,6 +518,17 @@ function VerifyContent() {
                   </Link>
                 </div>
               </div>
+            </div>
+          ) : !mounted || !cloudLoaded ? (
+            /* Cloud Loading Guard before flashing Not Found */
+            <div className="rounded-3xl border border-blue-100 bg-white p-8 text-center shadow-lg space-y-3">
+              <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-[#16265E] border-t-transparent" />
+              <p className="text-sm font-bold text-[#16265E]">
+                กำลังตรวจสอบข้อมูลจากฐานข้อมูลกลาง กกท....
+              </p>
+              <p className="text-xs text-gray-500">
+                กรุณารอสักครู่ ระบบกำลังเชื่อมต่อข้อมูลบุคลากรกีฬา
+              </p>
             </div>
           ) : (
             /* Not Found Dossier */

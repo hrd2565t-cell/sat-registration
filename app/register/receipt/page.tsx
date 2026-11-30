@@ -108,11 +108,10 @@ function ReceiptContent() {
   const ref = searchParams.get("ref");
   const courseParam = searchParams.get("course");
   const justSubmitted = searchParams.get("submitted") === "1";
-  const record = (ref
+  const record = ref
     ? applications.find((item) => item.ref === ref || item.receiptNo === ref) ??
       getApplicationByRef(ref)
-    : undefined) ??
-    getLatestApplication(applications);
+    : getLatestApplication(applications);
   const course =
     (record ? getCourseById(record.courseId, courses) : undefined) ??
     getCourseById(courseParam, courses) ??
@@ -124,7 +123,15 @@ function ReceiptContent() {
     ) ??
     record?.documents?.find((d) => d.kind === "photo" && Boolean(d.dataUrl)) ??
     record?.documents?.find((d) => d.kind === "photo");
-  const [loadedPhotoUrl, setLoadedPhotoUrl] = useState<string | null>(null);
+  const photoKey = photoDoc
+    ? `${photoDoc.id ?? ""}:${photoDoc.name ?? ""}:${photoDoc.dataUrl ?? ""}`
+    : "";
+  const inlinePhotoDataUrl = photoDoc?.dataUrl?.startsWith("data:")
+    ? photoDoc.dataUrl
+    : null;
+  const [loadedPhoto, setLoadedPhoto] = useState<{ key: string; url: string } | null>(null);
+  const resolvedAsyncPhotoUrl =
+    loadedPhoto && loadedPhoto.key === photoKey ? loadedPhoto.url : null;
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [resendingEmail, setResendingEmail] = useState(false);
   const [resendStatus, setResendStatus] = useState<"idle" | "sent" | "error">("idle");
@@ -201,12 +208,12 @@ function ReceiptContent() {
   };
 
   useEffect(() => {
-    if (!record) return;
-    const origin =
-      typeof window !== "undefined"
+    if (!record?.ref) return;
+    const qrOrigin =
+      typeof window !== "undefined" && !window.location.origin.includes("vercel.app")
         ? window.location.origin
-        : "https://sat-registration.vercel.app";
-    const targetUrl = `${origin}/status?id=${encodeURIComponent(record.idCard)}&ref=${encodeURIComponent(record.ref)}`;
+        : "https://www.sat-registration.com";
+    const targetUrl = `${qrOrigin}/status?ref=${encodeURIComponent(record.ref)}`;
     QRCode.toDataURL(targetUrl, {
       width: 160,
       margin: 1,
@@ -217,44 +224,44 @@ function ReceiptContent() {
     })
       .then((url) => setQrDataUrl(url))
       .catch(() => setQrDataUrl(""));
-  }, [record?.idCard, record?.ref]);
+  }, [record?.ref]);
 
   useEffect(() => {
     let active = true;
-    if (!photoDoc) {
-      setLoadedPhotoUrl(null);
+    if (!photoDoc || inlinePhotoDataUrl) {
       return;
     }
-    if (photoDoc.dataUrl?.startsWith("data:")) {
-      setLoadedPhotoUrl(photoDoc.dataUrl);
-      return;
-    }
-    if (typeof window !== "undefined") {
-      const cached = sessionStorage.getItem(`sat-doc-${photoDoc.id}`);
-      if (cached) {
-        setLoadedPhotoUrl(cached);
-        return;
-      }
-    }
+    const targetKey = photoKey;
+    const docId = photoDoc.id;
+    const docName = photoDoc.name;
+    const docDataUrl = photoDoc.dataUrl;
+
     (async () => {
-      if (photoDoc.id) {
-        const localDoc = await getDocumentFromStorage(photoDoc.id, photoDoc.name);
-        if (active && localDoc?.dataUrl) {
-          setLoadedPhotoUrl(localDoc.dataUrl);
+      if (typeof window !== "undefined") {
+        const cached = sessionStorage.getItem(`sat-doc-${docId}`);
+        if (active && cached) {
+          setLoadedPhoto({ key: targetKey, url: cached });
           return;
         }
       }
-      if (photoDoc.dataUrl) {
-        const resolved = await resolveSupabaseDocumentUrl(photoDoc.dataUrl);
+      if (docId) {
+        const localDoc = await getDocumentFromStorage(docId, docName);
+        if (active && localDoc?.dataUrl) {
+          setLoadedPhoto({ key: targetKey, url: localDoc.dataUrl });
+          return;
+        }
+      }
+      if (docDataUrl) {
+        const resolved = await resolveSupabaseDocumentUrl(docDataUrl);
         if (active && resolved) {
-          setLoadedPhotoUrl(resolved);
+          setLoadedPhoto({ key: targetKey, url: resolved });
         }
       }
     })();
     return () => {
       active = false;
     };
-  }, [photoDoc?.id, photoDoc?.name, photoDoc?.dataUrl]);
+  }, [photoDoc, photoKey, inlinePhotoDataUrl]);
 
   if (!record && (!mounted || !cloudLoaded)) {
     return <ReceiptFallback />;
@@ -305,8 +312,8 @@ function ReceiptContent() {
         : "อยู่ระหว่างการตรวจสอบคุณสมบัติและเอกสารโดยเจ้าหน้าที่ (3-5 วันทำการ)";
 
   const photoSrc =
-    loadedPhotoUrl ||
-    (photoDoc?.dataUrl?.startsWith("data:") ? photoDoc.dataUrl : null) ||
+    inlinePhotoDataUrl ||
+    resolvedAsyncPhotoUrl ||
     "/assets/avatar-placeholder.svg";
 
   return (
@@ -420,7 +427,7 @@ function ReceiptContent() {
                 />
               </div>
               <Link
-                href={`/status?id=${encodeURIComponent(record.idCard)}&ref=${encodeURIComponent(record.ref)}`}
+                href={`/status?ref=${encodeURIComponent(record.ref)}`}
                 title="สแกนหรือคลิกเพื่อตรวจสอบสถานะการสมัคร"
                 className="group mt-3 flex flex-col items-center rounded-md p-1 transition hover:bg-[#eff6ff]"
               >
@@ -517,7 +524,7 @@ function ReceiptContent() {
             </a>
           )}
           <Link
-            href={`/status?id=${record.idCard}`}
+            href={`/status?ref=${encodeURIComponent(record.ref)}`}
             className="inline-flex h-8 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[4px] border border-[#16265E] bg-white px-3 text-[11px] font-medium text-[#16265E] transition-colors hover:bg-[#eff6ff] sm:w-auto"
           >
             <svg

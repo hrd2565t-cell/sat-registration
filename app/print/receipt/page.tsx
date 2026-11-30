@@ -37,10 +37,10 @@ function ReceiptPrintView() {
   const { courses } = useCourses();
   const autoPrintTriggeredRef = useRef(false);
 
-  const record = (ref
+  const record = ref
     ? applications.find((app) => app.ref === ref || app.receiptNo === ref) ||
       getApplicationByRef(ref)
-    : undefined) || getLatestApplication(applications);
+    : getLatestApplication(applications);
 
   const course = courses.find((c) => c.id === record?.courseId);
   const photoDoc =
@@ -49,16 +49,24 @@ function ReceiptPrintView() {
     ) ??
     record?.documents?.find((d) => d.kind === "photo" && Boolean(d.dataUrl)) ??
     record?.documents?.find((d) => d.kind === "photo");
-  const [loadedPhotoUrl, setLoadedPhotoUrl] = useState<string | null>(null);
+  const photoKey = photoDoc
+    ? `${photoDoc.id ?? ""}:${photoDoc.name ?? ""}:${photoDoc.dataUrl ?? ""}`
+    : "";
+  const inlinePhotoDataUrl = photoDoc?.dataUrl?.startsWith("data:")
+    ? photoDoc.dataUrl
+    : null;
+  const [loadedPhoto, setLoadedPhoto] = useState<{ key: string; url: string } | null>(null);
+  const resolvedAsyncPhotoUrl =
+    loadedPhoto && loadedPhoto.key === photoKey ? loadedPhoto.url : null;
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
 
   useEffect(() => {
-    if (!record) return;
-    const origin =
-      typeof window !== "undefined"
+    if (!record?.ref) return;
+    const qrOrigin =
+      typeof window !== "undefined" && !window.location.origin.includes("vercel.app")
         ? window.location.origin
-        : "https://sat-registration.vercel.app";
-    const targetUrl = `${origin}/status?id=${encodeURIComponent(record.idCard)}&ref=${encodeURIComponent(record.ref)}`;
+        : "https://www.sat-registration.com";
+    const targetUrl = `${qrOrigin}/status?ref=${encodeURIComponent(record.ref)}`;
     QRCode.toDataURL(targetUrl, {
       width: 200,
       margin: 1,
@@ -69,53 +77,53 @@ function ReceiptPrintView() {
     })
       .then((url) => setQrDataUrl(url))
       .catch(() => setQrDataUrl(""));
-  }, [record?.idCard, record?.ref]);
+  }, [record?.ref]);
 
   useEffect(() => {
     let active = true;
-    if (!photoDoc) {
-      setLoadedPhotoUrl(null);
+    if (!photoDoc || inlinePhotoDataUrl) {
       return;
     }
-    if (photoDoc.dataUrl?.startsWith("data:")) {
-      setLoadedPhotoUrl(photoDoc.dataUrl);
-      return;
-    }
-    if (typeof window !== "undefined") {
-      const cached = sessionStorage.getItem(`sat-doc-${photoDoc.id}`);
-      if (cached) {
-        setLoadedPhotoUrl(cached);
-        return;
-      }
-    }
+    const targetKey = photoKey;
+    const docId = photoDoc.id;
+    const docName = photoDoc.name;
+    const docDataUrl = photoDoc.dataUrl;
+
     (async () => {
-      if (photoDoc.id) {
-        const localDoc = await getDocumentFromStorage(photoDoc.id, photoDoc.name);
-        if (active && localDoc?.dataUrl) {
-          setLoadedPhotoUrl(localDoc.dataUrl);
+      if (typeof window !== "undefined") {
+        const cached = sessionStorage.getItem(`sat-doc-${docId}`);
+        if (active && cached) {
+          setLoadedPhoto({ key: targetKey, url: cached });
           return;
         }
       }
-      if (photoDoc.dataUrl) {
-        const resolved = await resolveSupabaseDocumentUrl(photoDoc.dataUrl);
+      if (docId) {
+        const localDoc = await getDocumentFromStorage(docId, docName);
+        if (active && localDoc?.dataUrl) {
+          setLoadedPhoto({ key: targetKey, url: localDoc.dataUrl });
+          return;
+        }
+      }
+      if (docDataUrl) {
+        const resolved = await resolveSupabaseDocumentUrl(docDataUrl);
         if (active && resolved) {
-          setLoadedPhotoUrl(resolved);
+          setLoadedPhoto({ key: targetKey, url: resolved });
         }
       }
     })();
     return () => {
       active = false;
     };
-  }, [photoDoc?.id, photoDoc?.name, photoDoc?.dataUrl]);
+  }, [photoDoc, photoKey, inlinePhotoDataUrl]);
 
   const photoSrc =
-    loadedPhotoUrl ||
-    (photoDoc?.dataUrl?.startsWith("data:") ? photoDoc.dataUrl : null) ||
+    inlinePhotoDataUrl ||
+    resolvedAsyncPhotoUrl ||
     "/assets/avatar-placeholder.svg";
 
   useEffect(() => {
     if (!record || autoPrintTriggeredRef.current) return;
-    const photoReady = !photoDoc || Boolean(loadedPhotoUrl) || Boolean(photoDoc.dataUrl?.startsWith("data:"));
+    const photoReady = !photoDoc || Boolean(inlinePhotoDataUrl || resolvedAsyncPhotoUrl);
     const qrReady = Boolean(qrDataUrl);
     const delayMs = photoReady && qrReady ? 450 : 1200;
     const timer = setTimeout(() => {
@@ -125,7 +133,7 @@ function ReceiptPrintView() {
       }
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [record, photoDoc, loadedPhotoUrl, qrDataUrl]);
+  }, [record, photoDoc, inlinePhotoDataUrl, resolvedAsyncPhotoUrl, qrDataUrl]);
 
   if (!record) {
     if (!mounted || !cloudLoaded) {
@@ -344,7 +352,7 @@ function ReceiptPrintView() {
         <div className="mt-6 flex items-end justify-between border-t border-[#e5e7eb] pt-6">
           <div className="flex items-center gap-4">
             <Link
-              href={`/status?id=${encodeURIComponent(record.idCard)}&ref=${encodeURIComponent(record.ref)}`}
+              href={`/status?ref=${encodeURIComponent(record.ref)}`}
               title="สแกนหรือคลิกเพื่อตรวจสอบสถานะการสมัคร"
               className="relative flex h-24 w-24 shrink-0 items-center justify-center rounded-lg border border-[#e5e7eb] bg-white p-1 shadow-sm transition hover:border-[#1e3a8a]"
             >
