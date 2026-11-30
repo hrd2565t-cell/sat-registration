@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useMemo, useRef } from "react";
-import Image from "next/image";
 import {
   useProfileClaimsStore,
   refreshClaimsFromCloud,
@@ -13,7 +12,7 @@ import {
 import { formatThaiIdCard } from "@/lib/validation";
 
 export function ClaimsReviewTab() {
-  const { claims, pendingCount } = useProfileClaimsStore();
+  const { claims } = useProfileClaimsStore();
   const [filterStatus, setFilterStatus] = useState<"all" | "pending" | "approved" | "rejected">("pending");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
@@ -59,9 +58,9 @@ export function ClaimsReviewTab() {
     if (isProcessingRef.current) return;
     if (
       !confirm(
-        `ยืนยันการอนุมัติคำขอของ "${claim.traineeName}" ใช่หรือไม่?\n\nระบบจะทำการอัปเดตเลขประจำตัวประชาชน 13 หลัก (${formatThaiIdCard(
+        `ยืนยันการอนุมัติคำขอของ "${claim.traineeName}" ใช่หรือไม่?\n\n1. ระบบจะผูกเลขประจำตัวประชาชน 13 หลัก (${formatThaiIdCard(
           claim.idCard
-        )}) และเบอร์โทรศัพท์เข้าสู่ประวัติในทำเนียบ กกท. ทุกหลักสูตรโดยอัตโนมัติ`
+        )}) และเบอร์โทรศัพท์เข้าสู่ประวัติในทำเนียบ กกท. ทุกหลักสูตร\n2. ระบบจะลบภาพเอกสารยืนยันตัวตนออกจากเซิร์ฟเวอร์ถาวรตาม PDPA\n3. ส่งอีเมลแจ้งผล การลบเอกสาร และเชิญรายงานการปฏิบัติหน้าที่${claim.email ? ` ไปยัง ${claim.email}` : ""}`
       )
     ) {
       return;
@@ -72,8 +71,13 @@ export function ClaimsReviewTab() {
     try {
       const res = await approveProfileClaim(claim.id, "ผู้ดูแลระบบ กกท.");
       if (res.success) {
+        const emailNote = res.emailSent
+          ? " · ส่งอีเมลแจ้งผู้ยื่นแล้ว"
+          : claim.email
+            ? " · (ไม่สามาถส่งอีเมลอัตโนมัติได้)"
+            : "";
         showToast(
-          `✓ อนุมัติและผูกสิทธิ์สำเร็จ! อัปเดตประวัติของ ${claim.traineeName} จำนวน ${res.updatedCount} รายการหลักสูตร`
+          `✓ อนุมัติและผูกสิทธิ์สำเร็จ! อัปเดต ${res.updatedCount} หลักสูตร และลบภาพเอกสารตาม PDPA แล้ว${emailNote}`
         );
       } else {
         alert(`เกิดข้อผิดพลาด: ${res.error}`);
@@ -95,7 +99,10 @@ export function ClaimsReviewTab() {
         "ผู้ดูแลระบบ กกท."
       );
       if (res.success) {
-        showToast(`✕ ปฏิเสธคำขอของ ${actionClaim.traineeName} แล้ว`);
+        const emailNote = res.emailSent ? " · ส่งอีเมลแจ้งผู้ยื่นแล้ว" : "";
+        showToast(
+          `✕ ปฏิเสธคำขอของ ${actionClaim.traineeName} และลบภาพเอกสารตาม PDPA แล้ว${emailNote}`
+        );
         setIsRejectOpen(false);
         setActionClaim(null);
         setRejectReason("");
@@ -317,7 +324,7 @@ export function ClaimsReviewTab() {
 
                 {/* Right: Evidence photo & Action Buttons */}
                 <div className="flex flex-col sm:flex-row lg:flex-col items-center sm:items-end justify-center gap-3 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 lg:border-l border-gray-100 lg:pl-5">
-                  {/* Proof Photo Button */}
+                  {/* Proof Document Button / PDPA Purge Indicator */}
                   {claim.idCardPhotoUrl ? (
                     <button
                       type="button"
@@ -325,10 +332,23 @@ export function ClaimsReviewTab() {
                       className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-gray-300 px-3.5 py-1.5 text-xs font-bold text-[#16265E] hover:bg-gray-50 transition-colors shadow-2xs cursor-pointer"
                     >
                       <span>📷</span>
-                      <span>เปิดดูภาพหลักฐาน</span>
+                      <span>เปิดดูเอกสารหลักฐาน</span>
                     </button>
+                  ) : claim.photoPurgedAt || claim.status !== "pending" ? (
+                    <div className="inline-flex flex-col items-end gap-0.5">
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[10.5px] font-bold text-emerald-800">
+                        <span>🛡️</span>
+                        <span>ลบเอกสารตาม PDPA แล้ว</span>
+                      </span>
+                      {claim.photoPurgedAt && (
+                        <span className="text-[9.5px] text-gray-400">
+                          ลบเมื่อ{" "}
+                          {new Date(claim.photoPurgedAt).toLocaleDateString("th-TH")}
+                        </span>
+                      )}
+                    </div>
                   ) : (
-                    <span className="text-[11px] text-gray-400 italic">ไม่มีแนบรูปถ่าย</span>
+                    <span className="text-[11px] text-gray-400 italic">ไม่มีไฟล์แนบ</span>
                   )}
 
                   {/* Actions for Pending */}
@@ -436,11 +456,20 @@ export function ClaimsReviewTab() {
               </button>
             </div>
             <div className="flex items-center justify-center bg-gray-100 rounded-xl overflow-hidden max-h-[70vh]">
-              <img
-                src={selectedPhoto}
-                alt="ID Evidence"
-                className="max-h-[68vh] w-auto object-contain"
-              />
+              {selectedPhoto.startsWith("data:application/pdf") ? (
+                <iframe
+                  src={selectedPhoto}
+                  title="PDF Evidence"
+                  className="h-[68vh] w-full border-0"
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={selectedPhoto}
+                  alt="ID Evidence"
+                  className="max-h-[68vh] w-auto object-contain"
+                />
+              )}
             </div>
             <div className="flex justify-end">
               <button

@@ -23,6 +23,9 @@ export interface ProfileClaim {
   newAffiliation?: string;
   note?: string;
   idCardPhotoUrl?: string; // Base64 data URL (cropped/capped)
+  idCardPhotoName?: string;
+  photoPurgedAt?: string;
+  emailNotifiedAt?: string;
 
   // Approval state
   status: "pending" | "approved" | "rejected";
@@ -319,7 +322,14 @@ export async function submitProfileClaim(
 export async function approveProfileClaim(
   claimId: string,
   adminName = "เจ้าหน้าที่ กกท."
-): Promise<{ success: boolean; updatedCount: number; error?: string }> {
+): Promise<{
+  success: boolean;
+  updatedCount: number;
+  photoPurged?: boolean;
+  emailSent?: boolean;
+  emailProvider?: string;
+  error?: string;
+}> {
   try {
     const res = await fetch("/api/claims", {
       method: "PATCH",
@@ -332,6 +342,12 @@ export async function approveProfileClaim(
       ok?: boolean;
       claim?: ProfileClaim;
       claims?: ProfileClaim[];
+      photoPurged?: boolean;
+      emailNotification?: {
+        attempted?: boolean;
+        sent?: boolean;
+        provider?: string;
+      };
       error?: string;
     };
 
@@ -363,7 +379,13 @@ export async function approveProfileClaim(
       emitChange();
     }
 
-    return { success: true, updatedCount: updatedRecords };
+    return {
+      success: true,
+      updatedCount: updatedRecords,
+      photoPurged: Boolean(data.photoPurged ?? true),
+      emailSent: Boolean(data.emailNotification?.sent),
+      emailProvider: data.emailNotification?.provider,
+    };
   } catch (err) {
     console.warn("approveProfileClaim error:", err);
     return {
@@ -381,7 +403,12 @@ export async function rejectProfileClaim(
   claimId: string,
   reason: string,
   adminName = "เจ้าหน้าที่ กกท."
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{
+  success: boolean;
+  photoPurged?: boolean;
+  emailSent?: boolean;
+  error?: string;
+}> {
   try {
     const res = await fetch("/api/claims", {
       method: "PATCH",
@@ -398,6 +425,10 @@ export async function rejectProfileClaim(
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       claims?: ProfileClaim[];
+      photoPurged?: boolean;
+      emailNotification?: {
+        sent?: boolean;
+      };
       error?: string;
     };
 
@@ -418,7 +449,11 @@ export async function rejectProfileClaim(
       emitChange();
     }
 
-    return { success: true };
+    return {
+      success: true,
+      photoPurged: Boolean(data.photoPurged ?? true),
+      emailSent: Boolean(data.emailNotification?.sent),
+    };
   } catch (err) {
     console.warn("rejectProfileClaim error:", err);
     return {

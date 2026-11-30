@@ -1,17 +1,31 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState } from "react";
 import {
   type HistoricalTrainee,
   type DutyRecord,
   getTraineePassport,
   KNOWLEDGE_DIMENSIONS,
   updatePersonProfile,
-  updatePersonAffiliation,
   AFFILIATION_GROUPS,
 } from "@/lib/alumni-store";
 import { loginAdmin } from "@/lib/admin-auth";
 import { ClaimProfileModal } from "@/components/alumni/claim-profile-modal";
+
+function formatMaskedPhone(rawPhone: string | undefined, isAdmin: boolean): string {
+  if (!rawPhone) return "";
+  if (isAdmin) return rawPhone;
+  const digits = rawPhone.replace(/\D/g, "");
+  if (digits.length === 10) {
+    return `${digits.slice(0, 3)}-XXX-${digits.slice(6)}`;
+  }
+  if (digits.length === 9) {
+    return `${digits.slice(0, 2)}-XXX-${digits.slice(5)}`;
+  }
+  return rawPhone.length > 5
+    ? `${rawPhone.slice(0, 3)}***${rawPhone.slice(-2)}`
+    : rawPhone;
+}
 
 interface PersonnelPassportModalProps {
   idCard: string;
@@ -127,21 +141,7 @@ export function PersonnelPassportModal({
   };
 
   // PDPA Protection: Mask phone number for public visitors, reveal full number only to authenticated admins
-  const maskedPhone = useMemo(() => {
-    const phone = primary?.phone;
-    if (!phone) return "";
-    if (isAdmin) return phone;
-    const digits = phone.replace(/\D/g, "");
-    if (digits.length === 10) {
-      return `${digits.slice(0, 3)}-XXX-${digits.slice(6)}`;
-    }
-    if (digits.length === 9) {
-      return `${digits.slice(0, 2)}-XXX-${digits.slice(5)}`;
-    }
-    return phone.length > 5
-      ? `${phone.slice(0, 3)}***${phone.slice(-2)}`
-      : phone;
-  }, [primary?.phone, isAdmin]);
+  const maskedPhone = formatMaskedPhone(primary?.phone, isAdmin);
 
   if (!passport) {
     return (
@@ -273,6 +273,25 @@ export function PersonnelPassportModal({
                   </button>
                 )}
               </div>
+
+              {/* Post-Verification Invitation to Submit First Duty Report */}
+              {cleanId.length === 13 && allDuties.length === 0 && (
+                <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-2xl bg-emerald-400/15 border border-emerald-300/35 p-3 text-xs text-emerald-100 backdrop-blur-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg">📋</span>
+                    <span className="leading-relaxed">
+                      <strong>ยืนยันตัวตนแล้ว</strong> — เชิญร่วมบันทึกผลการปฏิบัติหน้าที่ครั้งแรก เพื่ออัปเดตสถานะพาสปอร์ตเป็น <strong>Active</strong> และร่วมประเมินผลโครงการ กกท.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onAddDuty(primary)}
+                    className="shrink-0 rounded-xl bg-emerald-400 px-3.5 py-1.5 text-xs font-black text-[#064e3b] hover:bg-emerald-300 transition-all shadow-md cursor-pointer self-start sm:self-auto"
+                  >
+                    + รายงานการปฏิบัติหน้าที่เลย
+                  </button>
+                </div>
+              )}
 
               {/* Trainee Identity Claim Callout for Non-Admins */}
               {!isAdmin && cleanId.length !== 13 && (
@@ -428,7 +447,14 @@ export function PersonnelPassportModal({
                       </label>
                       <select
                         value={editStatus}
-                        onChange={(e) => setEditStatus(e.target.value as any)}
+                        onChange={(e) =>
+                          setEditStatus(
+                            e.target.value as
+                              | "active"
+                              | "inactive"
+                              | "pending_verification"
+                          )
+                        }
                         className="w-full rounded-lg bg-white text-gray-900 p-2 text-xs font-semibold focus:outline-hidden"
                       >
                         <option value="active">🟢 Active (ทำหน้าที่ต่อเนื่อง)</option>
@@ -589,7 +615,7 @@ export function PersonnelPassportModal({
                     ยังไม่มีข้อมูลประวัติการปฏิบัติหน้าที่
                   </p>
                   <p className="text-xs text-gray-500 mt-1">
-                    สามารถกดปุ่ม "บันทึกการปฏิบัติหน้าที่ใหม่" ด้านล่าง เพื่อเพิ่มรายการทัวร์นาเมนต์หรือกิจกรรมที่ไปทำหน้าที่
+                    สามารถกดปุ่ม &quot;รายงานการปฏิบัติหน้าที่&quot; ด้านล่าง เพื่อเพิ่มรายการทัวร์นาเมนต์หรือกิจกรรมที่ไปทำหน้าที่
                   </p>
                   <button
                     type="button"
@@ -678,7 +704,7 @@ export function PersonnelPassportModal({
                             )}
                           </div>
                           <p className="text-gray-700 italic leading-relaxed">
-                            "{duty.knowledgeApplied}"
+                            &quot;{duty.knowledgeApplied}&quot;
                           </p>
                           {duty.knowledgeDimensions && duty.knowledgeDimensions.length > 0 && (
                             <div className="mt-2 flex flex-wrap items-center gap-1.5 pt-1 border-t border-blue-100">

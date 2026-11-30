@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { compressImageFile, formatByteSize } from "@/lib/image-compression";
 import { isValidThaiIdCard, formatThaiIdCard } from "@/lib/validation";
 import { submitProfileClaim } from "@/lib/claims-store";
 
@@ -21,6 +22,50 @@ interface ClaimProfileModalProps {
   onSuccess?: (claimId: string) => void;
 }
 
+const MAX_EVIDENCE_DATA_URL_LENGTH = 1_200_000;
+const MAX_PDF_RAW_BYTES = 850 * 1024;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface PendingEvidenceUpload {
+  dataUrl: string;
+  name: string;
+  size: string;
+  isPdf: boolean;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("ไม่สามารถอ่านไฟล์ได้"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function shrinkImageFurther(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.onload = () => {
+      const maxDim = 1100;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL("image/jpeg", 0.7));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 export function ClaimProfileModal({
   trainee,
   onClose,
@@ -32,17 +77,23 @@ export function ClaimProfileModal({
   const [newAffiliation, setNewAffiliation] = useState(trainee.affiliation || "");
   const [note, setNote] = useState("");
   const [idPhotoUrl, setIdPhotoUrl] = useState<string | null>(null);
+  const [idPhotoName, setIdPhotoName] = useState<string>("");
+  const [pendingUpload, setPendingUpload] =
+    useState<PendingEvidenceUpload | null>(null);
+  const [isCompressing, setIsCompressing] = useState(false);
   const [pdpaConsent, setPdpaConsent] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [submittedClaimId, setSubmittedClaimId] = useState<string | null>(null);
 
   const cleanId = idCardInput.replace(/\D/g, "");
   const isIdValid = cleanId.length === 13 && isValidThaiIdCard(cleanId);
   const cleanPhone = phoneInput.replace(/\D/g, "");
   const isPhoneValid = cleanPhone.length >= 9 && cleanPhone.length <= 10;
+  const isEmailValid = EMAIL_REGEX.test(emailInput.trim());
 
   // Format ID card on typing
   const handleIdChange = (val: string) => {
@@ -64,22 +115,75 @@ export function ClaimProfileModal({
     if (errorMsg) setErrorMsg("");
   };
 
-  // Handle Photo File Upload
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle Evidence Upload (auto-compress images, verify PDF size, open PDPA confirmation popup)
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMsg("ขนาดไฟล์รูปภาพต้องไม่เกิน 5MB");
+    const isPdf = file.type === "application/pdf";
+    const isImage = /^image\/(jpeg|jpg|png|webp)$/i.test(file.type);
+    if (!isPdf && !isImage) {
+      setErrorMsg("รองรับเฉพาะไฟล์รูปภาพ (JPG, PNG, WEBP) หรือไฟล์ PDF เท่านั้น");
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      setIdPhotoUrl(reader.result as string);
-      if (errorMsg) setErrorMsg("");
-    };
-    reader.readAsDataURL(file);
+    if (isPdf && file.size > MAX_PDF_RAW_BYTES) {
+      setErrorMsg(
+        "ไฟล์ PDF มีขนาดเกิน 850 KB แนะนำให้ถ่ายภาพบัตรฯ (JPG/PNG) แทนเพื่อให้ระบบบีบอัดอัตโนมัติครับ"
+      );
+      return;
+    }
+
+    if (file.size > 12 * 1024 * 1024) {
+      setErrorMsg("ขนาดไฟล์ต้นฉบับต้องไม่เกิน 12 MB");
+      return;
+    }
+
+    setErrorMsg("");
+    setIsCompressing(true);
+    try {
+      let dataUrl = await readFileAsDataUrl(file);
+      let displayName = file.name;
+      let sizeLabel = formatByteSize(file.size);
+
+      if (isImage) {
+        const compressed = await compressImageFile(
+          {
+            name: file.name,
+            size: sizeLabel,
+            dataUrl,
+            type: file.type,
+          },
+          "document"
+        );
+        if (compressed.dataUrl) {
+          dataUrl = compressed.dataUrl;
+          displayName = compressed.name || displayName;
+          sizeLabel = compressed.size || sizeLabel;
+        }
+        if (dataUrl.length > MAX_EVIDENCE_DATA_URL_LENGTH) {
+          dataUrl = await shrinkImageFurther(dataUrl);
+          sizeLabel = formatByteSize(Math.round((dataUrl.length * 3) / 4));
+        }
+      }
+
+      if (dataUrl.length > MAX_EVIDENCE_DATA_URL_LENGTH) {
+        setErrorMsg("ไฟล์ยังใหญ่เกินกำหนด กรุณาครอปภาพหรือลดความละเอียดแล้วลองใหม่");
+        return;
+      }
+
+      setPendingUpload({
+        dataUrl,
+        name: displayName,
+        size: sizeLabel,
+        isPdf,
+      });
+    } catch {
+      setErrorMsg("ไม่สามารถประมวลผลไฟล์ที่เลือกได้ กรุณาลองใหม่อีกครั้ง");
+    } finally {
+      setIsCompressing(false);
+    }
   };
 
   // Submit Handler
@@ -96,6 +200,16 @@ export function ClaimProfileModal({
     if (!isPhoneValid) {
       isSubmittingRef.current = false;
       setErrorMsg("กรุณากรอกหมายเลขโทรศัพท์มือถือ 9-10 หลัก");
+      return;
+    }
+    if (!isEmailValid) {
+      isSubmittingRef.current = false;
+      setErrorMsg("กรุณากรอกอีเมลที่ถูกต้อง เพื่อรับการแจ้งผลอนุมัติและยืนยันการลบเอกสาร PDPA");
+      return;
+    }
+    if (!idPhotoUrl) {
+      isSubmittingRef.current = false;
+      setErrorMsg("กรุณาแนบรูปถ่ายบัตรประจำตัวประชาชนหรือเอกสารยืนยันตัวตนก่อนส่งคำขอ");
       return;
     }
     if (!pdpaConsent) {
@@ -119,10 +233,11 @@ export function ClaimProfileModal({
         claimantName: trainee.name,
         idCard: cleanId,
         phone: phoneInput.trim(),
-        email: emailInput.trim() || undefined,
+        email: emailInput.trim(),
         newAffiliation: newAffiliation.trim() !== trainee.affiliation ? newAffiliation.trim() : undefined,
         note: note.trim() || undefined,
-        idCardPhotoUrl: idPhotoUrl || undefined,
+        idCardPhotoUrl: idPhotoUrl,
+        idCardPhotoName: idPhotoName || undefined,
       });
 
       if (res.success && res.claim) {
@@ -200,9 +315,9 @@ export function ClaimProfileModal({
                   <span className="font-bold text-[#16265E]">ℹ️ ขั้นตอนต่อไป:</span>
                 </div>
                 <ul className="list-disc pl-5 space-y-1 text-blue-800">
-                  <li>เจ้าหน้าที่ กกท. จะทำการตรวจสอบความถูกต้องของชื่อและหลักฐานภายใน 1-2 วันทำการ</li>
-                  <li>เมื่ออนุมัติแล้ว ระบบจะเชื่อมโยงเลข 13 หลักเข้ากับประวัติเดิมทั้งหมดโดยอัตโนมัติ</li>
-                  <li>ท่านจะสามารถใช้เลขบัตรประชาชน 13 หลักในการเข้าสู่ระบบบุคลากรเพื่อแก้ไขข้อมูลและส่งรายงานการปฏิบัติหน้าที่ได้ทันที</li>
+                  <li>เจ้าหน้าที่ กกท. จะทำการตรวจสอบความถูกต้องของชื่อและเอกสารภายใน 1-2 วันทำการ</li>
+                  <li><strong>เมื่อพิจารณาเสร็จสิ้น ระบบจะลบภาพถ่ายบัตรฯ / เอกสารยืนยันตัวตนออกจากเซิร์ฟเวอร์ทันทีตามนโยบาย PDPA</strong> และส่งอีเมลยืนยันการลบไปยัง <strong>{emailInput}</strong> (หากไม่พบโปรดตรวจในกล่องจดหมายขยะ)</li>
+                  <li>เมื่อได้รับอนุมัติแล้ว ขอเชิญเข้าสู่พอร์ทัลบุคลากรด้วยเลข 13 หลัก เพื่อ<strong>รายงานผลการปฏิบัติหน้าที่</strong>และอัปเดตสถานะพาสปอร์ตเป็น Active</li>
                 </ul>
               </div>
 
@@ -308,15 +423,28 @@ export function ClaimProfileModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="text-xs font-bold text-gray-700 block mb-1">
-                    อีเมล (Email) <span className="text-gray-400 font-normal">(แนะนำ)</span>
+                    อีเมล (Email) <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="email"
+                    required
                     value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
+                    onChange={(e) => {
+                      setEmailInput(e.target.value);
+                      if (errorMsg) setErrorMsg("");
+                    }}
                     placeholder="name@example.com"
-                    className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-xs sm:text-sm text-gray-800 focus:border-[#16265E] focus:outline-hidden"
+                    className={`w-full rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm text-gray-800 focus:outline-hidden ${
+                      emailInput.length === 0
+                        ? "border-gray-300 focus:border-[#16265E]"
+                        : isEmailValid
+                        ? "border-emerald-500 bg-emerald-50/40 focus:border-emerald-600"
+                        : "border-red-400 bg-red-50/30 focus:border-red-500"
+                    }`}
                   />
+                  <span className="text-[10px] text-gray-400 block mt-1">
+                    ใช้รับอีเมลแจ้งผล ยืนยันการลบเอกสาร PDPA และเชิญรายงานผลงาน
+                  </span>
                 </div>
 
                 <div>
@@ -333,22 +461,24 @@ export function ClaimProfileModal({
                 </div>
               </div>
 
-              {/* ID Card Evidence Upload */}
+              {/* ID Card Evidence Upload (Required + Auto-Purge Promise) */}
               <div className="rounded-2xl border border-dashed border-gray-300 p-3.5 bg-gray-50/60">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <label className="text-xs font-bold text-gray-800 block">
-                      📷 แนบภาพถ่ายบัตรประชาชน หรือบัตรประจำตัวเดิม (สำหรับให้เจ้าหน้าที่ตรวจสอบ)
+                      📷 แนบภาพถ่ายบัตรประชาชน หรือเอกสารยืนยันตัวตน <span className="text-red-500">*</span>
                     </label>
                     <p className="text-[11px] text-gray-500 mt-0.5">
-                      สามารถขีดคร่อมข้อความ <em>&quot;ใช้สำหรับยืนยันตัวตนบุคลากรกีฬา กกท. เท่านั้น&quot;</em> เพื่อความปลอดภัย
+                      สามารถขีดคร่อมข้อความ <em>&quot;ใช้สำหรับยืนยันตัวตนบุคลากรกีฬา กกท. เท่านั้น&quot;</em> ได้ · <span className="text-emerald-700 font-semibold">ระบบจะลบเอกสารอัตโนมัติทันทีหลังเจ้าหน้าที่พิจารณาเสร็จตาม PDPA</span>
                     </p>
                   </div>
                   <label className="shrink-0 cursor-pointer rounded-lg bg-white px-3 py-1.5 text-xs font-bold text-[#16265E] border border-gray-300 hover:bg-gray-50 transition-colors shadow-2xs">
-                    เลือกรูปถ่าย
+                    {isCompressing ? "กำลังบีบอัด..." : idPhotoUrl ? "เปลี่ยนไฟล์" : "เลือกไฟล์"}
                     <input
+                      ref={fileInputRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp,application/pdf"
+                      disabled={isCompressing}
                       onChange={handlePhotoUpload}
                       className="hidden"
                     />
@@ -356,22 +486,36 @@ export function ClaimProfileModal({
                 </div>
 
                 {idPhotoUrl && (
-                  <div className="mt-3 flex items-center gap-3 bg-white p-2 rounded-xl border border-gray-200">
-                    <img
-                      src={idPhotoUrl}
-                      alt="ID Preview"
-                      className="h-12 w-16 object-cover rounded-lg border border-gray-200"
-                    />
+                  <div className="mt-3 flex items-center gap-3 bg-white p-2 rounded-xl border border-emerald-200">
+                    {idPhotoUrl.startsWith("data:application/pdf") ? (
+                      <div className="flex h-12 w-16 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-700">
+                        PDF
+                      </div>
+                    ) : (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={idPhotoUrl}
+                        alt="ID Preview"
+                        className="h-12 w-16 object-cover rounded-lg border border-gray-200"
+                      />
+                    )}
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-emerald-700">✓ แนบหลักฐานเรียบร้อยแล้ว</p>
-                      <p className="text-[10px] text-gray-400">รูปถ่ายจะถูกเก็บรักษาอย่างปลอดภัยตามมาตรฐาน PDPA</p>
+                      <p className="text-xs font-bold text-emerald-700 truncate">
+                        ✓ แนบหลักฐานเรียบร้อยแล้ว {idPhotoName ? `(${idPhotoName})` : ""}
+                      </p>
+                      <p className="text-[10px] text-gray-500">
+                        🛡️ เข้ารหัสปลอดภัยและจะถูกลบถาวรทันทีเมื่อเจ้าหน้าที่อนุมัติ/พิจารณาเสร็จ
+                      </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setIdPhotoUrl(null)}
+                      onClick={() => {
+                        setIdPhotoUrl(null);
+                        setIdPhotoName("");
+                      }}
                       className="text-xs text-red-500 hover:text-red-700 font-bold p-1 cursor-pointer"
                     >
-                      ลบรูป
+                      ลบไฟล์
                     </button>
                   </div>
                 )}
@@ -424,7 +568,15 @@ export function ClaimProfileModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={!isIdValid || !isPhoneValid || !pdpaConsent || isSubmitting}
+                  disabled={
+                    !isIdValid ||
+                    !isPhoneValid ||
+                    !isEmailValid ||
+                    !idPhotoUrl ||
+                    !pdpaConsent ||
+                    isSubmitting ||
+                    isCompressing
+                  }
                   className="rounded-xl bg-[#16265E] px-6 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#1e3a8a] disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-md cursor-pointer flex items-center gap-2"
                 >
                   {isSubmitting ? (
@@ -444,6 +596,97 @@ export function ClaimProfileModal({
           )}
         </div>
       </div>
+
+      {/* PDPA Security Notice Popup when uploading evidence */}
+      {pendingUpload && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="แจ้งเตือนนโยบายคุ้มครองข้อมูลส่วนบุคคล (PDPA)"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs animate-in fade-in"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-emerald-200 overflow-hidden">
+            <div className="bg-emerald-700 px-5 py-3.5 text-white flex items-center gap-2.5">
+              <span className="text-xl">🛡️</span>
+              <div>
+                <h4 className="text-sm font-extrabold">
+                  นโยบายความปลอดภัยข้อมูลส่วนบุคคล (PDPA)
+                </h4>
+                <p className="text-[11px] text-emerald-100">
+                  การจัดการเอกสารยืนยันตัวตนของ กกท.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs text-gray-700">
+              <div className="flex items-center gap-3 rounded-xl border border-gray-200 bg-gray-50 p-2.5">
+                {pendingUpload.isPdf ? (
+                  <div className="flex h-12 w-16 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-700">
+                    PDF
+                  </div>
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={pendingUpload.dataUrl}
+                    alt="ตัวอย่างเอกสารยืนยันตัวตน"
+                    className="h-12 w-16 shrink-0 rounded-lg object-cover border border-gray-300"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-gray-900 truncate">{pendingUpload.name}</p>
+                  <p className="text-[11px] text-gray-500">ขนาดพร้อมส่ง: {pendingUpload.size}</p>
+                </div>
+              </div>
+
+              <ul className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-[11.5px] text-emerald-950 leading-relaxed">
+                <li className="flex items-start gap-2">
+                  <span className="font-bold text-emerald-700">1.</span>
+                  <span>
+                    เอกสารนี้ใช้สำหรับให้เจ้าหน้าที่ กกท. ตรวจสอบยืนยันความเป็นเจ้าของประวัติเท่านั้น
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="font-bold text-emerald-700">2.</span>
+                  <span>
+                    <strong>ระบบจะลบเอกสารนี้ออกจากเซิร์ฟเวอร์โดยอัตโนมัติทันทีที่เจ้าหน้าที่อนุมัติ/พิจารณาเสร็จสิ้น</strong>{" "}
+                    ป้องกันข้อมูลรั่วไหล และจะมีอีเมลยืนยันการลบส่งแจ้งให้ท่านทราบ
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="font-bold text-emerald-700">3.</span>
+                  <span>
+                    แนะนำ: สามารถขีดคร่อมข้อความ <em>&quot;ใช้สำหรับยืนยันตัวตนบุคลากรกีฬา กกท. เท่านั้น&quot;</em> และปิดทึบข้อมูลศาสนา/หมู่เลือดบนภาพก่อนอัปโหลดได้
+                  </span>
+                </li>
+              </ul>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingUpload(null);
+                    fileInputRef.current?.click();
+                  }}
+                  className="rounded-xl border border-gray-300 bg-white px-3.5 py-2 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                >
+                  🔄 เปลี่ยนไฟล์ใหม่
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIdPhotoUrl(pendingUpload.dataUrl);
+                    setIdPhotoName(pendingUpload.name);
+                    setPendingUpload(null);
+                  }}
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 shadow-sm cursor-pointer"
+                >
+                  ✓ รับทราบและใช้เอกสารนี้
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

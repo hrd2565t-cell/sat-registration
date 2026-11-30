@@ -21,6 +21,9 @@ export interface ServerProfileClaim {
   newAffiliation?: string;
   note?: string;
   idCardPhotoUrl?: string;
+  idCardPhotoName?: string;
+  photoPurgedAt?: string;
+  emailNotifiedAt?: string;
   status: "pending" | "approved" | "rejected";
   rejectionReason?: string;
   submittedAt: string;
@@ -144,7 +147,8 @@ async function migrateLegacyClaimsFromCoursesIfNeeded(
       }
     }
 
-    const { profileClaims: _removedPii, ...restGlobal } = globalTimeline;
+    const restGlobal = { ...globalTimeline };
+    delete restGlobal.profileClaims;
     const cleanedQuotas = {
       ...quotas,
       _globalTimeline: restGlobal,

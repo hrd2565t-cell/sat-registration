@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isAdminRequestAuthorized } from "@/lib/server-auth";
+import { sendClaimDecisionEmail } from "@/lib/server-claim-email";
 import {
   readServerClaims,
   writeServerClaims,
@@ -7,7 +8,17 @@ import {
 } from "@/lib/server-claims";
 import { isValidThaiIdCard } from "@/lib/validation";
 
-const MAX_PHOTO_DATA_URL_LENGTH = 350_000;
+const MAX_EVIDENCE_DATA_URL_LENGTH = 1_250_000;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isAllowedEvidenceDataUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return (
+    /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed) ||
+    /^data:application\/pdf;base64,/i.test(trimmed)
+  );
+}
 
 function generateCollisionSafeClaimId(claims: ServerProfileClaim[]): string {
   const yearBE = new Date().getFullYear() + 543;
@@ -37,6 +48,7 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => ({}))) as Partial<ServerProfileClaim>;
     const cleanId = String(body.idCard || "").replace(/\D/g, "");
     const cleanPhone = String(body.phone || "").replace(/\D/g, "");
+    const cleanEmail = String(body.email || "").trim();
     const traineeName = String(body.traineeName || "").trim();
 
     if (!traineeName) {
@@ -63,6 +75,39 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      return NextResponse.json(
+        { ok: false, error: "กรุณาระบุอีเมลที่ถูกต้อง เพื่อรับการแจ้งผลและยืนยันการลบเอกสาร PDPA" },
+        { status: 400 }
+      );
+    }
+
+    if (!isAllowedEvidenceDataUrl(body.idCardPhotoUrl)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "กรุณาแนบรูปถ่ายบัตรประจำตัวประชาชนหรือเอกสารยืนยันตัวตน (JPG, PNG หรือ PDF)",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (body.idCardPhotoUrl.length > MAX_EVIDENCE_DATA_URL_LENGTH) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "ขนาดไฟล์เอกสารแนบใหญ่เกินกำหนด กรุณาใช้รูปภาพขนาดเล็กลงแล้วลองใหม่",
+        },
+        { status: 413 }
+      );
+    }
+
+    const rawPhoto = body.idCardPhotoUrl;
+    const rawPhotoName =
+      typeof body.idCardPhotoName === "string" && body.idCardPhotoName.trim()
+        ? body.idCardPhotoName.trim().slice(0, 140)
+        : undefined;
+
     const claims = await readServerClaims();
     const traineePersonnelId = String(body.traineePersonnelId || "").trim();
 
@@ -83,13 +128,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const rawPhoto =
-      typeof body.idCardPhotoUrl === "string" &&
-      body.idCardPhotoUrl.startsWith("data:image/") &&
-      body.idCardPhotoUrl.length <= MAX_PHOTO_DATA_URL_LENGTH
-        ? body.idCardPhotoUrl
-        : undefined;
-
     const newClaim: ServerProfileClaim = {
       id: generateCollisionSafeClaimId(claims),
       traineeId: String(body.traineeId || "").trim(),
@@ -106,10 +144,7 @@ export async function POST(request: Request) {
       claimantName: String(body.claimantName || traineeName).trim(),
       idCard: cleanId,
       phone: String(body.phone || "").trim(),
-      email:
-        typeof body.email === "string" && body.email.trim()
-          ? body.email.trim()
-          : undefined,
+      email: cleanEmail,
       newAffiliation:
         typeof body.newAffiliation === "string" && body.newAffiliation.trim()
           ? body.newAffiliation.trim()
@@ -119,6 +154,7 @@ export async function POST(request: Request) {
           ? body.note.trim()
           : undefined,
       idCardPhotoUrl: rawPhoto,
+      ...(rawPhotoName ? { idCardPhotoName: rawPhotoName } : {}),
       status: "pending",
       submittedAt: new Date().toISOString(),
     };
@@ -193,19 +229,36 @@ export async function PATCH(request: Request) {
 
     const now = new Date().toISOString();
     let updatedClaim: ServerProfileClaim = target;
-    const nextClaims = claims.map((c) => {
-      if (c.id !== claimId) return c;
-      updatedClaim = {
-        ...c,
-        status: action === "approve" ? "approved" : "rejected",
-        rejectionReason:
-          action === "reject"
-            ? String(body.reason || "เอกสารหรือหลักฐานไม่เพียงพอ").trim()
-            : undefined,
-        reviewedAt: now,
-        reviewedBy: adminName,
-      };
-      return updatedClaim;
+    const nextClaims: ServerProfileClaim[] = claims.map((c) => {
+      if (c.id === claimId) {
+        const cleaned: ServerProfileClaim = {
+          ...c,
+          status: action === "approve" ? "approved" : "rejected",
+          rejectionReason:
+            action === "reject"
+              ? String(body.reason || "เอกสารหรือหลักฐานไม่เพียงพอ").trim()
+              : undefined,
+          reviewedAt: now,
+          reviewedBy: adminName,
+          photoPurgedAt: c.photoPurgedAt || now,
+        };
+        delete cleaned.idCardPhotoUrl;
+        delete cleaned.idCardPhotoName;
+        updatedClaim = cleaned;
+        return cleaned;
+      }
+
+      // ลบภาพหลักฐานที่อาจหลงเหลือในคำร้องเดิมที่พิจารณาเสร็จไปแล้วตามนโยบาย PDPA
+      if (c.status !== "pending" && (c.idCardPhotoUrl || c.idCardPhotoName)) {
+        const cleanedLegacy: ServerProfileClaim = {
+          ...c,
+          photoPurgedAt: c.photoPurgedAt || now,
+        };
+        delete cleanedLegacy.idCardPhotoUrl;
+        delete cleanedLegacy.idCardPhotoName;
+        return cleanedLegacy;
+      }
+      return c;
     });
 
     const saved = await writeServerClaims(nextClaims);
@@ -216,10 +269,40 @@ export async function PATCH(request: Request) {
       );
     }
 
+    const requestOrigin = new URL(request.url).origin;
+    const siteUrl = (
+      process.env.NEXT_PUBLIC_SITE_URL || requestOrigin
+    ).replace(/\/+$/, "");
+
+    const emailNotification = updatedClaim.email
+      ? await sendClaimDecisionEmail({
+          to: updatedClaim.email,
+          traineeName: updatedClaim.traineeName,
+          claimId: updatedClaim.id,
+          idCard: updatedClaim.idCard,
+          action,
+          rejectionReason: updatedClaim.rejectionReason,
+          photoPurgedAt: updatedClaim.photoPurgedAt || now,
+          siteUrl,
+        })
+      : { attempted: false, sent: false };
+
+    let finalClaims = nextClaims;
+    if (emailNotification.sent) {
+      const notifiedAt = new Date().toISOString();
+      updatedClaim = { ...updatedClaim, emailNotifiedAt: notifiedAt };
+      finalClaims = nextClaims.map((c) =>
+        c.id === claimId ? updatedClaim : c
+      );
+      await writeServerClaims(finalClaims);
+    }
+
     return NextResponse.json({
       ok: true,
       claim: updatedClaim,
-      claims: nextClaims,
+      claims: finalClaims,
+      photoPurged: true,
+      emailNotification,
     });
   } catch (err) {
     console.error("Error in PATCH /api/claims:", err);
