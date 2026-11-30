@@ -1323,8 +1323,13 @@ export function WorkflowStepDrawer({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
-                disabled={isSaving}
-                className="rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50"
+                disabled={isSaving || allSteps.length <= 1}
+                title={
+                  allSteps.length <= 1
+                    ? "ต้องมีอย่างน้อย 1 ขั้นตอนในผังการดำเนินงาน"
+                    : undefined
+                }
+                className="rounded border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 ลบขั้นตอนนี้
               </button>

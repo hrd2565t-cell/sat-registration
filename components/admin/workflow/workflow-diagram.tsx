@@ -379,7 +379,9 @@ function computeDiagramLayout(
   const PHASE_HEADER_H = 50;
   const SUB_W = 290;
   const SUB_GAP_Y = 10;
-  const PHASE_LEFT = 24;
+  const arcLaneLeft =
+    totalCustomArcsCount > 0 ? Math.min(130, 56 + totalCustomArcsCount * 22) : 0;
+  const PHASE_LEFT = 24 + arcLaneLeft;
   const NODE_X = PHASE_LEFT + 20;
 
   let cursorY = 20;
@@ -449,9 +451,7 @@ function computeDiagramLayout(
     cursorY = phaseStartY + phaseHeight + PHASE_GAP_Y;
   }
 
-  const arcLaneRight =
-    totalCustomArcsCount > 0 ? Math.min(130, 56 + totalCustomArcsCount * 22) : 20;
-  const totalWidth = Math.max(760, maxRightX + arcLaneRight);
+  const totalWidth = Math.max(760, maxRightX + 24);
   const totalHeight = Math.max(360, cursorY - PHASE_GAP_Y + 24);
 
   for (const p of phases) {
@@ -521,17 +521,18 @@ function computeDiagramLayout(
     }
   }
 
+  // Route custom cross-step / loop arcs along the dedicated left margin so they never cross right-side checklist trees
   let vArcIdx = 0;
   for (const from of nodes) {
     for (const conn of from.step.connections || []) {
       const to = nodeById.get(conn.targetStepId);
       if (!to) continue;
       const isBackward = to.step.order < from.step.order;
-      const arcX = maxRightX + 18 + (vArcIdx % 4) * 24;
+      const arcX = Math.max(12, PHASE_LEFT - 24 - (vArcIdx % 4) * 24);
       vArcIdx += 1;
-      const x1 = from.x + from.w;
+      const x1 = from.x;
       const y1 = from.y + from.h * 0.35;
-      const x2 = to.x + to.w + 4;
+      const x2 = to.x - 4;
       const y2 = to.y + to.h * 0.35;
       const d = `M ${x1} ${y1} C ${arcX} ${y1}, ${arcX} ${y2}, ${x2} ${y2}`;
       const midX = 0.125 * x1 + 0.75 * arcX + 0.125 * x2;
@@ -637,6 +638,12 @@ function buildExportSvgString(
   // Phase swimlanes
   for (const p of layout.phases) {
     const accent = PHASE_ACCENT_HEX[p.meta.id];
+    const headerMaxChars = Math.max(14, Math.floor((p.w - 104) / 7.5));
+    const headerFull = `${p.meta.title} (${p.completedCount}/${p.totalCount})`;
+    const headerDisplay =
+      headerFull.length > headerMaxChars
+        ? `${p.meta.title.slice(0, Math.max(8, headerMaxChars - 7))}… (${p.completedCount}/${p.totalCount})`
+        : headerFull;
     parts.push(
       `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="${accent.bg}" stroke="${accent.border}" stroke-width="1.5"/>`
     );
@@ -650,8 +657,8 @@ function buildExportSvgString(
     );
     parts.push(
       `<text x="${p.x + 86}" y="${p.y + 27}" fill="#0f172a" font-size="13" font-weight="700">${escapeXml(
-        p.meta.title
-      )} (${p.completedCount}/${p.totalCount})</text>`
+        headerDisplay
+      )}</text>`
     );
   }
 
@@ -802,6 +809,7 @@ export function WorkflowDiagram({
     return active ? new Set([active.id]) : new Set();
   });
   const [isExportingPng, setIsExportingPng] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const layout = useMemo(
@@ -853,6 +861,7 @@ export function WorkflowDiagram({
   const handleDownloadPng = async () => {
     if (isExportingPng || typeof window === "undefined") return;
     setIsExportingPng(true);
+    setExportError(null);
     try {
       const { svg, width, height } = buildExportSvgString(
         layout,
@@ -908,6 +917,11 @@ export function WorkflowDiagram({
         };
         img.src = url;
       });
+    } catch (err) {
+      console.warn("Failed to export flowchart PNG:", err);
+      setExportError(
+        "ไม่สามารถสร้างภาพ PNG ได้บนเบราว์เซอร์นี้ กรุณาลองใช้ปุ่ม \"พิมพ์รายงาน A4\" หรือรีเฟรชหน้าแล้วลองใหม่"
+      );
     } finally {
       setIsExportingPng(false);
     }
@@ -1046,6 +1060,12 @@ export function WorkflowDiagram({
           คลิกที่กล่องเพื่อแก้ไขหรือโยงเส้นข้ามขั้นตอน · กดปุ่ม &quot;รายการย่อย&quot; เพื่อแตกแผนผังย่อยและเปิดเอกสารแนบ
         </span>
       </div>
+
+      {exportError && (
+        <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700">
+          {exportError}
+        </div>
+      )}
 
       {/* Scrollable Interactive Canvas */}
       <div

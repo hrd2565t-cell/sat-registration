@@ -176,6 +176,10 @@ export function WorkflowBoard() {
     step: WorkflowStep
   ) => {
     e.stopPropagation();
+    if (!cloudLoaded) {
+      showToast("กำลังโหลดข้อมูลจากคลาวด์ กรุณารอสักครู่");
+      return;
+    }
     if (mutationLockRef.current) return;
     mutationLockRef.current = true;
     try {
@@ -194,6 +198,8 @@ export function WorkflowBoard() {
         completedAt: nextStatus === "completed" ? nowIso : "",
         updatedAt: nowIso,
       });
+    } catch {
+      // syncError banner already communicates the failure reason
     } finally {
       mutationLockRef.current = false;
     }
@@ -203,6 +209,10 @@ export function WorkflowBoard() {
     step: WorkflowStep,
     checkItemId: string
   ) => {
+    if (!cloudLoaded) {
+      showToast("กำลังโหลดข้อมูลจากคลาวด์ กรุณารอสักครู่");
+      return;
+    }
     if (mutationLockRef.current) return;
     mutationLockRef.current = true;
     try {
@@ -215,6 +225,8 @@ export function WorkflowBoard() {
         checklist: nextChecklist,
         updatedAt: nowIso,
       });
+    } catch {
+      // syncError banner already communicates the failure reason
     } finally {
       mutationLockRef.current = false;
     }
@@ -242,6 +254,10 @@ export function WorkflowBoard() {
   };
 
   const handleDeleteStep = async (stepId: string) => {
+    if (orderedSteps.length <= 1) {
+      throw new Error("ต้องมีอย่างน้อย 1 ขั้นตอนในผังการดำเนินงาน");
+    }
+
     const targetStep = orderedSteps.find((s) => s.id === stepId);
     const filePathsToDelete = targetStep
       ? collectWorkflowFilePaths([targetStep])
@@ -249,19 +265,29 @@ export function WorkflowBoard() {
 
     const res = await updateWorkflowPayload((current) => {
       const fy = current.years[activeYearBE];
-      if (!fy) return current;
-      if (fy.steps.length <= 1) {
+      if (!fy || fy.steps.length <= 1) {
         return current;
       }
+      const cleanedSteps = fy.steps
+        .filter((s) => s.id !== stepId)
+        .map((s) => {
+          if (!s.connections || s.connections.length === 0) return s;
+          const remainingConns = s.connections.filter(
+            (c) => c.targetStepId !== stepId
+          );
+          if (remainingConns.length === s.connections.length) return s;
+          return {
+            ...s,
+            connections: remainingConns.length > 0 ? remainingConns : undefined,
+          };
+        });
       return {
         ...current,
         years: {
           ...current.years,
           [activeYearBE]: {
             ...fy,
-            steps: normalizeStepsOrder(
-              fy.steps.filter((s) => s.id !== stepId)
-            ),
+            steps: normalizeStepsOrder(cleanedSteps),
             updatedAt: new Date().toISOString(),
           },
         },
@@ -366,8 +392,9 @@ export function WorkflowBoard() {
             <select
               aria-label="เลือกปีงบประมาณ"
               value={activeYearBE}
+              disabled={!cloudLoaded || isSaving}
               onChange={(e) => void switchWorkflowFiscalYear(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-[#16265E] focus:border-[#2386D3] focus:outline-none"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-[#16265E] focus:border-[#2386D3] focus:outline-none disabled:opacity-60"
             >
               {fiscalYearKeys.map((y) => (
                 <option key={y} value={y}>
@@ -378,8 +405,9 @@ export function WorkflowBoard() {
 
             <button
               type="button"
+              disabled={!cloudLoaded || isSaving}
               onClick={() => setDialogMode("year")}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               + เพิ่มปี
             </button>
@@ -422,8 +450,9 @@ export function WorkflowBoard() {
 
             <button
               type="button"
+              disabled={!cloudLoaded || isSaving}
               onClick={() => setDialogMode("step")}
-              className="rounded-lg bg-[#2386D3] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1b73b8] transition-colors cursor-pointer"
+              className="rounded-lg bg-[#2386D3] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1b73b8] disabled:opacity-50 transition-colors cursor-pointer"
             >
               + เพิ่มขั้นตอน
             </button>
@@ -589,6 +618,7 @@ export function WorkflowBoard() {
       {/* View 0: Visual Flowchart SVG Diagram */}
       {viewMode === "diagram" && (
         <WorkflowDiagram
+          key={`${activeYearBE}-${cloudLoaded ? "ready" : "loading"}`}
           steps={orderedSteps}
           fiscalYearBE={activeYearBE}
           liveMetricMap={liveMetricMap}
@@ -1016,8 +1046,9 @@ export function WorkflowBoard() {
         {!confirmResetOpen ? (
           <button
             type="button"
+            disabled={!cloudLoaded || isSaving}
             onClick={() => setConfirmResetOpen(true)}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
           >
             รีเซ็ตปี พ.ศ. {activeYearBE} กลับผังมาตรฐาน 12 ขั้นตอน
           </button>
@@ -1156,7 +1187,7 @@ export function WorkflowBoard() {
       {/* Modals & Drawers */}
       {selectedStep && (
         <WorkflowStepDrawer
-          key={`${selectedStep.id}-${selectedStep.updatedAt}`}
+          key={selectedStep.id}
           step={selectedStep}
           allSteps={orderedSteps}
           fiscalYearBE={activeYearBE}

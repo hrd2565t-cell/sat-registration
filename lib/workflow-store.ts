@@ -98,7 +98,7 @@ export async function refreshWorkflowFromCloud(): Promise<void> {
     });
 
     if (!res.ok) {
-      hasLoadedFromCloud = true;
+      syncError = "ไม่สามารถโหลดข้อมูลผังการดำเนินงานจากคลาวด์ได้ กรุณากดรีเฟรช";
       emitChange();
       return;
     }
@@ -126,12 +126,12 @@ export async function refreshWorkflowFromCloud(): Promise<void> {
       };
       emitChange();
     } else {
-      hasLoadedFromCloud = true;
+      syncError = "ข้อมูลผังการดำเนินงานจากคลาวด์ไม่สมบูรณ์ กรุณากดรีเฟรช";
       emitChange();
     }
   } catch (err) {
     console.warn("Failed to refresh operational workflow from cloud:", err);
-    hasLoadedFromCloud = true;
+    syncError = "ไม่สามารถเชื่อมต่อคลาวด์เพื่อโหลดผังการดำเนินงานได้ กรุณากดรีเฟรช";
     emitChange();
   }
 }
@@ -252,6 +252,12 @@ export async function saveWorkflowPayloadToCloud(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!isAdminAuthenticated()) {
     return { ok: false, error: "ต้องเข้าสู่ระบบผู้ดูแลระบบก่อนบันทึกข้อมูล" };
+  }
+  if (!hasLoadedFromCloud) {
+    return {
+      ok: false,
+      error: "กำลังโหลดข้อมูลล่าสุดจากคลาวด์ กรุณารอสักครู่แล้วลองใหม่อีกครั้ง",
+    };
   }
 
   const prevSnapshot = storeState;
@@ -377,7 +383,11 @@ export async function createWorkflowFiscalYear(
               dueDate: "",
               completedAt: "",
               notes: "",
-              checklist: s.checklist.map((c) => ({ ...c, done: false })),
+              checklist: s.checklist.map((c) => ({
+                id: c.id,
+                text: c.text,
+                done: false,
+              })),
               updatedAt: nowIso,
             }))
           ),
