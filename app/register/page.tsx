@@ -1154,7 +1154,7 @@ function RegistrationContent() {
                       รูปแบบ: 1-4-5-2-1
                     </span>
                   </div>
-                  <div className="w-fit max-w-full overflow-x-auto">
+                  <div className="w-full sm:w-fit max-w-full">
                     <IdCardInput value={idCard} onChange={handleIdCardChange} showActions={true} />
                   </div>
                   <p className="text-[10.5px] text-[#64748b]">

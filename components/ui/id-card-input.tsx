@@ -2,6 +2,21 @@
 
 import * as React from "react";
 
+function formatThaiIdCardProgressive(raw: string, useSeparator = true): string {
+  const digits = (raw || "").replace(/\D/g, "").slice(0, 13);
+  if (!useSeparator || digits.length <= 1) return digits;
+  if (digits.length <= 5) {
+    return `${digits.slice(0, 1)}-${digits.slice(1)}`;
+  }
+  if (digits.length <= 10) {
+    return `${digits.slice(0, 1)}-${digits.slice(1, 5)}-${digits.slice(5)}`;
+  }
+  if (digits.length <= 12) {
+    return `${digits.slice(0, 1)}-${digits.slice(1, 5)}-${digits.slice(5, 10)}-${digits.slice(10)}`;
+  }
+  return `${digits.slice(0, 1)}-${digits.slice(1, 5)}-${digits.slice(5, 10)}-${digits.slice(10, 12)}-${digits.slice(12)}`;
+}
+
 export interface IdCardInputProps {
   value?: string;
   onChange?: (value: string) => void;
@@ -42,6 +57,15 @@ export function IdCardInput({
 
   const [feedback, setFeedback] = React.useState<string>("");
   const refs = React.useRef<(HTMLInputElement | null)[]>([]);
+  const mobileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const focusActiveInput = (desktopIndex = 0) => {
+    if (mobileInputRef.current && mobileInputRef.current.offsetParent !== null) {
+      mobileInputRef.current.focus();
+      return;
+    }
+    refs.current[desktopIndex]?.focus();
+  };
 
   // Adjust internal digits during render when external value prop changes
   const [prevValue, setPrevValue] = React.useState(value);
@@ -83,7 +107,7 @@ export function IdCardInput({
     }
 
     const target = Math.min(startIndex + chars.length - 1, 12);
-    refs.current[target]?.focus();
+    focusActiveInput(target);
     return true;
   };
 
@@ -178,15 +202,81 @@ export function IdCardInput({
     const empty = Array(13).fill("");
     update(empty);
     onClear?.();
-    refs.current[0]?.focus();
+    focusActiveInput(0);
   };
 
+  const joinedDigits = digits.join("");
+  const digitCount = joinedDigits.length;
+  const formattedMobileValue = formatThaiIdCardProgressive(joinedDigits, true);
   const hasAnyDigit = digits.some(Boolean);
 
+  const handleMobileChange = (raw: string) => {
+    const clean = raw.replace(/\D/g, "").slice(0, 13);
+    const next = Array(13).fill("");
+    clean.split("").forEach((d, i) => {
+      next[i] = d;
+    });
+    update(next);
+    if (clean.length === 13 && joinedDigits !== clean) {
+      onComplete?.(clean);
+    }
+  };
+
+  const handleMobilePaste = (event: React.ClipboardEvent<HTMLInputElement>) => {
+    event.preventDefault();
+    const pastedText = event.clipboardData.getData("text");
+    if (fillFromText(pastedText, 0)) {
+      setFeedback("วางเลขบัตรแล้ว!");
+      setTimeout(() => setFeedback(""), 1800);
+    }
+  };
+
+  const handleMobileKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onEnter?.(joinedDigits);
+    }
+  };
+
   return (
-    <div className="flex flex-col items-center gap-1.5">
+    <div className="flex w-full flex-col items-stretch sm:items-center gap-1.5">
+      {/* Mobile (< 640px): single full-width auto-formatted input */}
+      <div className="relative block sm:hidden w-full">
+        <input
+          ref={mobileInputRef}
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          maxLength={17}
+          value={formattedMobileValue}
+          disabled={disabled}
+          placeholder="X-XXXX-XXXXX-XX-X"
+          aria-label="หมายเลขบัตรประจำตัวประชาชน 13 หลัก"
+          onChange={(e) => handleMobileChange(e.target.value)}
+          onPaste={handleMobilePaste}
+          onKeyDown={handleMobileKeyDown}
+          className={`h-11 w-full rounded-lg border pl-3.5 pr-14 font-mono text-[16px] font-semibold tracking-wider text-[#1f2937] placeholder:font-sans placeholder:text-[14px] placeholder:font-normal placeholder:tracking-normal placeholder:text-[#94a3b8] transition-all focus:border-[#1e3a8a] focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/20 disabled:bg-[#f3f4f6] ${
+            tone === "highlight"
+              ? "border-[#d5cb84] bg-[#fff8ba]"
+              : "border-[#d1d5db] bg-white"
+          }`}
+        />
+        <span
+          className={`pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
+            digitCount === 13
+              ? "bg-emerald-50 text-emerald-700"
+              : digitCount > 0
+                ? "bg-amber-50 text-amber-700"
+                : "bg-slate-100 text-slate-500"
+          }`}
+        >
+          {digitCount}/13
+        </span>
+      </div>
+
+      {/* Desktop / Tablet (>= 640px): 13 separate boxes (1-4-5-2-1) */}
       <div
-        className={`flex min-w-0 items-center gap-[3px] overflow-x-auto pb-0.5 sm:gap-1 ${
+        className={`hidden sm:flex min-w-0 items-center gap-1 pb-0.5 ${
           className ?? ""
         }`}
       >
@@ -214,7 +304,7 @@ export function IdCardInput({
               onPaste={(e) => handlePaste(index, e)}
               onKeyDown={(e) => handleKeyDown(index, e)}
               onFocus={(e) => e.target.select()}
-              className={`h-[30px] w-[20px] shrink-0 border text-center text-[12.5px] font-semibold text-[#1f2937] transition-all focus:border-[#1e3a8a] focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/20 disabled:bg-[#f3f4f6] sm:h-[34px] sm:w-[28px] sm:text-[13px] ${
+              className={`h-[34px] w-[28px] shrink-0 border text-center text-[13px] font-semibold text-[#1f2937] transition-all focus:border-[#1e3a8a] focus:outline-none focus:ring-2 focus:ring-[#1e3a8a]/20 disabled:bg-[#f3f4f6] ${
                 tone === "highlight"
                   ? "rounded-[5px] border-[#d5cb84] bg-[#fff8ba]"
                   : "rounded-[3px] border-[#d1d5db] bg-white"
@@ -225,7 +315,7 @@ export function IdCardInput({
       </div>
 
       {showActions && (
-        <div className="flex items-center gap-2 text-[10.5px]">
+        <div className="flex items-center justify-center gap-2 text-[11px] sm:text-[10.5px]">
           <button
             type="button"
             onClick={handlePasteFromClipboard}
