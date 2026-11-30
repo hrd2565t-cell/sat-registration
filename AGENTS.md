@@ -35,6 +35,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - ห้ามยิง `/api/send-email` แบบ Fire-and-forget ก่อน `router.push`: ต้องใช้ `await` + `keepalive: true` คู่ `Promise.race` Timeout เสมอ
 - ส่งผ่าน **Gmail SMTP (`hrd2565t@gmail.com`)** ก่อน Resend และต้องมีปุ่ม "กดส่งอีเมลอีกครั้ง" บนหน้าใบเสร็จ
 - หน้า `/register/receipt` ต้องมี **Popup แจ้งเตือน 1 ครั้ง** (`&submitted=1` + `sessionStorage` ต่อ `ref` ใน `useEffect`) และ **กล่องแจ้งเตือนถาวร** แจ้งรออีเมล 1–2 นาที พร้อมให้ตรวจในกล่องจดหมายขยะ (Spam/Junk)
+- ใช้โดเมนทางการ **`https://www.sat-registration.com`** เป็นค่าเริ่มต้นสำหรับลิงก์ในอีเมลและ QR Code (เมื่อไม่ตั้ง `NEXT_PUBLIC_SITE_URL` หรือ `origin` เป็น `vercel.app`) และใช้ `/status?ref=<SAT-XXXXX>` แทนการส่งเลขบัตร 13 หลักเต็มผ่าน URL
 
 ## 6. การคำนวณและแปลงหน่วยขนาดไฟล์
 - แปลงขนาดไฟล์ทุกชนิดเป็น Bytes ก่อนคำนวณผลรวม (ห้ามดึงตัวเลขสตริงแล้วต่อท้าย `"MB"` โดยไม่ดูหน่วย) และแสดงผล Dynamic Unit (`< 1 MB` ใช้ `KB`, `>= 1 MB` ใช้ `MB`)
@@ -42,12 +43,13 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 ## 7. เอกสารทางการ, ตรวจคุณสมบัติ และการขอเอกสารเพิ่มเฉพาะรายการ
 - หน้า `/status` สถานะผ่านการคัดเลือก (`approved`) ให้แสดงปุ่มสีเขียวเด่นเพียงปุ่มเดียวคือ **"พิมพ์ใบรับการสมัคร (A4)"**
 - แอดมินต้องตรวจเอกสารผ่าน `auditApplicantDocuments` (Auto-tick/Auto-fill เหตุผลจากรายการที่ขาด) และซิงก์ `requestedDocKinds` แบบ Dual-Layer (`applications.ai` + `courses._reviews`) เพื่อให้ `ResubmitDocumentsBox` ใช้ `resolveRequestedDocumentKinds` แสดงเฉพาะช่องเอกสารที่เจ้าหน้าที่ขอเพิ่ม
+- หน้า `/print/pass` ต้องตรวจ `record.status === "approved"` ทั้งก่อนแสดงและก่อน `window.print()`, หน้า `/register/receipt` `/print/receipt` `/print/pass` ห้าม Fallback ไป `getLatestApplication()` เมื่อ URL ระบุ `?ref=`, และ API `/api/announcements/[courseId]` ห้ามรับ `?path=` จาก query (ดึงจาก DB เท่านั้น + บังคับ prefix `announcements/` คู่ `hasCourseAnnouncement`)
 
 ## 8. มาตรฐาน Cloud-First, Atomic Registration และ Anti-Overwrite Guard
 - **Cloud-First**: ทุกฟีเจอร์/Store ใหม่ต้องซิงก์ Supabase ตั้งแต่วันแรก (ห้ามเก็บเฉพาะ LocalStorage/JSON), ดึงล่าสุดเมื่อเปิดหน้าและ `focus`/`visibilitychange`, เปิด `postgres_changes` Realtime และใช้ `hasLoadedFromCloud` Guard
 - **Anti-Overwrite**: แยก `saveToLocalStorage()` ออกจาก `persist(syncToServer)` ให้การคำนวณอัตโนมัติใช้เฉพาะ Local และบันทึกสถานะหลักสูตรประวัติศาสตร์ `"completed"` ใน `_metadata.status` คู่กับคอลัมน์ `status: "closed"`
 - **Granular Sync & Atomic Registration**: การบันทึกหลักสูตรใช้ Granular Cloud Sync พร้อม edit lock รายหลักสูตรและรีเซ็ต `useRef` lock (`finally` + open/close Dialog); การสมัครใหม่ต้องออกเลข `SAT-XXXXX` ผ่าน `POST /api/applications/register` (ส่งเฉพาะ metadata < 4.5 MB, retry `23505`) และ `await syncApplicationDocumentsToSupabase` ก่อนส่งอีเมลและเปลี่ยนหน้า
-- **F5 Safe Hooks & Cloud Loading Guard**: ห้ามเรียก React Hooks (`use*`) หลัง `if (...) return` หรือในเงื่อนไข/ลูปเด็ดขาด; หน้าแสดงรายละเอียด/ใบเสร็จ/พิมพ์เอกสารจาก Cloud Store ต้องเช็ก `!mounted || !cloudLoaded` (`useApplicationsCloudLoaded` หรือ `hasLoadedFromCloud`) แสดงสถานะรอโหลดก่อนขึ้นข้อความ "ไม่พบข้อมูล"
+- **F5 Safe Hooks & Cloud Loading Guard**: ห้ามเรียก React Hooks (`use*`) หลัง `if (...) return` หรือในเงื่อนไข/ลูปเด็ดขาด; หน้าแสดงรายละเอียด/ใบเสร็จ/พิมพ์เอกสาร/ตรวจคุณวุฒิ (`/verify`) ต้องเช็ก `!mounted || !cloudLoaded` (`useApplicationsCloudLoaded` / `useAlumniCloudLoaded`) ก่อนขึ้นข้อความ "ไม่พบข้อมูล" และห้ามส่ง `() => {}` ให้ Action Modal ที่ใช้ซ้ำ (เช่น `onAddDuty`)
 - **Store Snapshot Stability**: ติดตาม `hasLoadedFromCloud` ในตัวแปรระดับโมดูลแบบ Primitive แยกจาก Snapshot หลัก (ไม่ `persist` ลง `localStorage` และไม่คืน Reference ใหม่ทุกเรนเดอร์ใน `useSyncExternalStore`)
 
 ## 9. การแยกหลักสูตรปัจจุบันกับประวัติย้อนหลังและการซิงก์จังหวัด
@@ -57,7 +59,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 ## 10. ความปลอดภัยฝั่ง Server, PDPA คำร้อง และการป้องกันการส่งซ้ำ
 - **ห้ามเปิดเผยความลับ/PIN ในฝั่ง Client**: ห้ามมี PIN Hardcoded หรือ `NEXT_PUBLIC_ADMIN_PIN` ใน Client; ตรวจผ่าน `ADMIN_PIN`/`ADMIN_AUTH_SECRET`, `isPinMatch` (`timingSafeEqual`), ล็อก brute-force ต่อ IP (`429`) และคุกกี้ `HttpOnly` (`HMAC-SHA256`) รวมถึงห้าม `export` helper function จากไฟล์ `app/api/**/route.ts`
 - **API Guard & Click Lock**: ทุกฟอร์มบันทึก/ส่งข้อมูลใช้ `useRef` ล็อกบรรทัดแรก, `/api/send-email` ต้องตรวจสิทธิ์แอดมิน (เมื่อมี `statusUpdate`) หรือ `(ref, email)` จาก DB ก่อนตรวจ Cooldown 60 วินาที (`429`)
-- **PDPA คำร้องยืนยันตัวตน (`profileClaims`)**: ห้ามเก็บเลขบัตร 13 หลัก/รูปถ่ายคำร้องในตารางสาธารณะ `courses`; ให้เข้ารหัส `AES-256-GCM` ใน `sat-documents/_private/profile-claims.enc.json` (`lib/server-claims.ts`) ผ่าน Admin API `/api/claims` (และ `/api/claims/status` คืนเฉพาะ boolean) พร้อมล้างแคช non-admin ทันที
+- **PDPA คำร้องยืนยันตัวตน (`profileClaims`)**: ห้ามเก็บเลขบัตร 13 หลัก/รูปถ่ายคำร้องในตารางสาธารณะ `courses`; ให้เข้ารหัส `AES-256-GCM` ใน `sat-documents/_private/profile-claims.enc.json` (`lib/server-claims.ts`) ผ่าน Admin API `/api/claims` (และ `/api/claims/status` คืนเฉพาะ boolean; แนบหลักฐานบีบอัด+Popup PDPA ตอนอัปโหลด, ลบภาพหลักฐานอัตโนมัติทั้งตอนอนุมัติและไม่อนุมัติด้วย `photoPurgedAt`, ส่งอีเมลแจ้งผลผ่าน `lib/server-claim-email.ts` ชวนรายงานหน้าที่ และล้างแคช non-admin ทันที)
 
 ## 11. กฎกลุ่มเป้าหมายรายหลักสูตร, Autocomplete และแบบ ส.ฬ. 8
 - คัดกรอง/ล็อกตัวเลือกข้อ 3 ใน `/register` จาก `targetQuotas > 0` (`getAllowedTargetGroupsForCourse`), ป้องกัน Auto-fill ข้ามกลุ่มด้วย `isAffiliationAllowedForCourse`, และเมื่อผู้สมัครสลับข้อ 3 ให้ล้างช่อง 3.1 (`subAffiliation`) ทันที
@@ -68,6 +70,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 ## 12. มาตรฐานชื่อสมาคม, รายงานผู้บริหาร และ PDPA หน้าสาธารณะ
 - คงชื่อ `"สมาคมเพาะกาย กกท."` และ `"สมาคมกีฬาคนพิการจังหวัด..."` ตามจริง ห้าม normalize เข้าฐาน 93 สมาคมกีฬาแห่งประเทศไทย / 77 สมาคมกีฬาแห่งจังหวัด
 - รายงาน `/alumni` ต้องรองรับภาพรวมและรายปี/YoY จาก Cloud Store (`annual-outcomes-store.ts`) ห้ามสร้างตัวเลขสมมติ และห้ามแสดงเลขบัตร 13 หลักเต็มหรือ PII บนหน้า/เอกสารพิมพ์สาธารณะ
+- การแสดงเลขบัตรแบบ Mask บนหน้าสาธารณะ (เช่น `/verify`) ต้องล้างอักขระที่ไม่ใช่ตัวเลขก่อนตัดช่วงเสมอ และ `IdCardInput` บนมือถือ (`< 640px`) ใช้ช่องเดี่ยวจัดขีดอัตโนมัติฟอนต์ `16px` (ไม่มีขีดค้างท้าย) ครอบด้วย `w-full sm:w-fit` เพื่อกันตกขอบและ iOS Zoom
 
 ## 13. ผังขั้นตอนการดำเนินงานแยกส่วน (Isolated Admin Workflow & Private Attachments)
 - **Zero-Impact Separation**: โมดูล `/admin/workflow` (`app/admin/workflow/*`, `components/admin/workflow/*`, `lib/workflow*.ts`, `app/api/admin/workflow/*`) ต้อง **Read-only** ต่อตารางหลัก (`courses`, `applications`, `alumni`) ห้ามเขียนทับข้อมูลหลักสูตร/ผู้สมัคร และทุกการเพิ่มฟีเจอร์ใหม่ (เช่น `attachments`, `connections`) ต้องเป็นฟิลด์ Optional แบบ Backward-Compatible 100% เพื่อไม่ให้ข้อมูลปีงบประมาณที่แอดมินกรอกไว้หาย
