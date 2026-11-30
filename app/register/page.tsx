@@ -68,12 +68,8 @@ const DROPDOWN_PREFIXES = new Set([
 ]);
 
 const KNOWN_PREFIXES = [
-  "นาย",
-  "นาง",
-  "นางสาว",
-  "ว่าที่ ร.ต.",
   "ว่าที่ ร.ต.หญิง",
-  "ดร.",
+  "ว่าที่ ร.ต.",
   "ผศ.ดร.",
   "รศ.ดร.",
   "ศ.ดร.",
@@ -83,21 +79,34 @@ const KNOWN_PREFIXES = [
   "ร.ต.อ.",
   "ร.ต.ท.",
   "ร.ต.ต.",
+  "นางสาว",
   "น.ส.",
+  "นาย",
+  "นาง",
+  "ดร.",
 ];
 
-function splitPrefixAndName(raw: string): { prefix: string; name: string } {
+const SORTED_KNOWN_PREFIXES = [...KNOWN_PREFIXES].sort(
+  (a, b) => b.length - a.length
+);
+
+function splitPrefixAndName(raw: string): {
+  prefix: string;
+  name: string;
+  matched: boolean;
+} {
   const trimmed = raw.trim();
-  for (const p of KNOWN_PREFIXES) {
+  for (const p of SORTED_KNOWN_PREFIXES) {
     if (trimmed.startsWith(p)) {
       const rest = trimmed.slice(p.length).trim();
       return {
         prefix: p === "น.ส." ? "นางสาว" : p,
         name: rest,
+        matched: true,
       };
     }
   }
-  return { prefix: "นาย", name: trimmed };
+  return { prefix: "", name: trimmed, matched: false };
 }
 
 function toDocument(
@@ -475,7 +484,7 @@ function RegistrationContent() {
   }) => {
     if (profile.name) {
       const parsed = splitPrefixAndName(profile.name);
-      if (DROPDOWN_PREFIXES.has(parsed.prefix)) {
+      if (parsed.matched && DROPDOWN_PREFIXES.has(parsed.prefix)) {
         setPrefix(parsed.prefix);
         setName(parsed.name);
       } else {
@@ -763,13 +772,21 @@ function RegistrationContent() {
   }, [docConfig, isSakaApplicable]);
 
   const handleNameInput = (val: string) => {
-    const parsed = splitPrefixAndName(val);
-    if (parsed.prefix !== prefix && val.trim().startsWith(parsed.prefix) && parsed.name.length > 0) {
-      setPrefix(parsed.prefix);
-      setName(parsed.name);
-    } else {
-      setName(val);
+    const trimmed = val.trim();
+    if (/\s/.test(trimmed)) {
+      const parsed = splitPrefixAndName(trimmed);
+      if (parsed.matched && parsed.name.length > 0) {
+        if (DROPDOWN_PREFIXES.has(parsed.prefix)) {
+          setPrefix(parsed.prefix);
+          setName(parsed.name);
+          return;
+        }
+        setPrefix("อื่นๆ");
+        setName(val);
+        return;
+      }
     }
+    setName(val);
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
