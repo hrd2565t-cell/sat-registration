@@ -1249,23 +1249,107 @@ export async function syncTraineeToSupabase(
 }
 
 /**
+ * Deletes multiple trainee records from Supabase via the Service-Role Admin API
+ */
+export async function deleteTraineesBatchFromSupabase(
+  ids: string[]
+): Promise<{ ok: boolean; deletedCount?: number; offline?: boolean; error?: string }> {
+  const cleanIds = Array.from(
+    new Set(ids.map((id) => (id || "").trim()).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return { ok: true, deletedCount: 0 };
+
+  let totalDeleted = 0;
+
+  if (typeof window !== "undefined") {
+    try {
+      const chunkSize = 100;
+      for (let i = 0; i < cleanIds.length; i += chunkSize) {
+        const chunk = cleanIds.slice(i, i + chunkSize);
+        const res = await fetch("/api/admin/delete-alumni", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          credentials: "same-origin",
+          body: JSON.stringify({ ids: chunk }),
+        });
+
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          offline?: boolean;
+          deletedCount?: number;
+          error?: string;
+        } | null;
+
+        if (res.ok && data?.ok) {
+          totalDeleted += data.deletedCount ?? chunk.length;
+          continue;
+        }
+
+        if (res.status === 403) {
+          return {
+            ok: false,
+            error:
+              data?.error ||
+              "สิทธิ์ผู้ดูแลระบบหมดอายุ กรุณาเข้าสู่ระบบ Admin ใหม่อีกครั้ง",
+          };
+        }
+
+        if (res.status === 503 && data?.offline && !isSupabaseConfigured()) {
+          return {
+            ok: true,
+            offline: true,
+            deletedCount: cleanIds.length,
+          };
+        }
+
+        return {
+          ok: false,
+          error: data?.error || "ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้",
+        };
+      }
+
+      return { ok: true, deletedCount: totalDeleted };
+    } catch (apiErr) {
+      console.warn(
+        "Server delete alumni API error, falling back to client delete:",
+        apiErr
+      );
+    }
+  }
+
+  // Fallback for direct client/non-browser network error only
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    if (!isSupabaseConfigured()) {
+      return { ok: true, offline: true, deletedCount: cleanIds.length };
+    }
+    return { ok: false, error: "ไม่สามารถเชื่อมต่อ Supabase ได้" };
+  }
+
+  try {
+    const { error } = await supabase.from("alumni").delete().in("id", cleanIds);
+    if (error) {
+      console.warn("Supabase delete alumni error:", error.message);
+      return { ok: false, error: error.message };
+    }
+    return { ok: true, deletedCount: cleanIds.length };
+  } catch (err) {
+    console.warn("Failed to delete trainees from Supabase:", err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
  * Deletes a trainee record from Supabase by ID
  */
 export async function deleteTraineeFromSupabase(id: string): Promise<boolean> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return false;
-
-  try {
-    const { error } = await supabase.from("alumni").delete().eq("id", id);
-    if (error) {
-      console.warn("Supabase delete alumni error:", error.message);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.warn("Failed to delete trainee from Supabase:", err);
-    return false;
-  }
+  const res = await deleteTraineesBatchFromSupabase([id]);
+  return res.ok;
 }
 
 /**

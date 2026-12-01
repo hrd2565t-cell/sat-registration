@@ -13,7 +13,7 @@ import {
   fetchAlumniFromSupabase,
   syncTraineeToSupabase,
   syncTraineesBatchToSupabase,
-  deleteTraineeFromSupabase,
+  deleteTraineesBatchFromSupabase,
   mapAlumniRowToTrainee,
 } from "./supabase/sync";
 
@@ -567,6 +567,7 @@ export function useAlumniStore() {
     addTrainee,
     updateTrainee,
     deleteTrainee,
+    deleteTrainees,
     importTrainees,
     updateCourseCategory,
     updatePersonAffiliation,
@@ -645,20 +646,49 @@ export function updateTrainee(id: string, patch: Partial<HistoricalTrainee>): Hi
   return updated;
 }
 
-export function deleteTrainee(id: string): boolean {
-  const exists = state.trainees.some((t) => t.id === id);
-  if (!exists) return false;
+export async function deleteTrainees(
+  ids: string[]
+): Promise<{ ok: boolean; deletedCount: number; error?: string }> {
+  const cleanSet = new Set(
+    ids.map((id) => (id || "").trim()).filter(Boolean)
+  );
+  const targetIds = state.trainees
+    .filter((t) => cleanSet.has(t.id))
+    .map((t) => t.id);
 
+  if (targetIds.length === 0) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      error: "ไม่พบรายการที่ต้องการลบในระบบ",
+    };
+  }
+
+  if (isSupabaseConfigured()) {
+    const cloudRes = await deleteTraineesBatchFromSupabase(targetIds);
+    if (!cloudRes.ok) {
+      return {
+        ok: false,
+        deletedCount: 0,
+        error: cloudRes.error || "ลบข้อมูลบนฐานข้อมูล Cloud ไม่สำเร็จ",
+      };
+    }
+  }
+
+  const removeSet = new Set(targetIds);
   state = {
-    trainees: state.trainees.filter((t) => t.id !== id),
+    trainees: state.trainees.filter((t) => !removeSet.has(t.id)),
     revision: state.revision + 1,
   };
-  persist();
-  if (isSupabaseConfigured()) {
-    deleteTraineeFromSupabase(id).catch(() => {});
-  }
+  saveToLocalStorage(state.trainees);
   emit();
-  return true;
+
+  return { ok: true, deletedCount: targetIds.length };
+}
+
+export async function deleteTrainee(id: string): Promise<boolean> {
+  const res = await deleteTrainees([id]);
+  return res.ok;
 }
 
 export function importTrainees(incoming: Omit<HistoricalTrainee, "id" | "createdAt" | "updatedAt" | "duties">[]): number {

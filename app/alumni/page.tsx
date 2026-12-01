@@ -38,6 +38,7 @@ function AlumniContent() {
     verifyDutyRecord,
     deleteDutyRecord,
     deleteTrainee,
+    deleteTrainees,
     importTrainees,
     resetAlumniData,
   } = useAlumniStore();
@@ -386,6 +387,7 @@ function AlumniContent() {
             onOpenImport={() => setIsImportOpen(true)}
             onOpenAddTrainee={() => setIsAddTraineeOpen(true)}
             onDeleteTrainee={(id) => deleteTrainee(id)}
+            onDeleteTrainees={deleteTrainees}
             isAdmin={isAdmin}
           />
         )}

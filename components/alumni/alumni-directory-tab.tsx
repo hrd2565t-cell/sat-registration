@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import type { HistoricalTrainee } from "@/lib/alumni-store";
+import type { HistoricalTrainee, UniquePersonTrainee } from "@/lib/alumni-store";
 import {
   AFFILIATION_GROUPS,
   STANDARD_COURSES,
@@ -13,6 +13,7 @@ import {
 import { loginAdmin } from "@/lib/admin-auth";
 import * as XLSX from "xlsx";
 import { DataCleansingModal } from "./data-cleansing-modal";
+import { DeleteAlumniPersonModal } from "./delete-alumni-person-modal";
 import { TopTraineesModal } from "./top-trainees-modal";
 import { SmartIdMatcherModal } from "./smart-id-matcher-modal";
 
@@ -23,7 +24,10 @@ interface AlumniDirectoryTabProps {
   onOpenDigitalPass?: (idCard: string) => void;
   onOpenImport: () => void;
   onOpenAddTrainee?: () => void;
-  onDeleteTrainee?: (id: string) => void;
+  onDeleteTrainee?: (id: string) => boolean | void | Promise<boolean | void>;
+  onDeleteTrainees?: (
+    ids: string[]
+  ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
   isAdmin?: boolean;
 }
 
@@ -35,6 +39,7 @@ export function AlumniDirectoryTab({
   onOpenImport,
   onOpenAddTrainee,
   onDeleteTrainee,
+  onDeleteTrainees,
   isAdmin = false,
 }: AlumniDirectoryTabProps) {
   const [search, setSearch] = useState("");
@@ -56,6 +61,7 @@ export function AlumniDirectoryTab({
 
   // Data Cleansing Modal State
   const [showCleansingModal, setShowCleansingModal] = useState<boolean>(false);
+  const [deleteTargetPerson, setDeleteTargetPerson] = useState<UniquePersonTrainee | null>(null);
 
   // Admin PIN Unlock Dialog State
   const [showPinPrompt, setShowPinPrompt] = useState<boolean>(false);
@@ -998,6 +1004,16 @@ export function AlumniDirectoryTab({
                                 + บันทึกงาน
                               </button>
                             )}
+                            {isAdmin && (onDeleteTrainees || onDeleteTrainee) && (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTargetPerson(p)}
+                                className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+                                title="ลบบุคคลนี้หรือเลือกหลักสูตรที่จะลบออกจากทำเนียบ (Admin)"
+                              >
+                                🗑️ ลบ
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1109,6 +1125,16 @@ export function AlumniDirectoryTab({
                           title="บันทึกการปฏิบัติหน้าที่ (Admin)"
                         >
                           + บันทึกงาน
+                        </button>
+                      )}
+                      {isAdmin && (onDeleteTrainees || onDeleteTrainee) && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTargetPerson(p)}
+                          className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+                          title="ลบบุคคลนี้หรือเลือกหลักสูตรที่จะลบออกจากทำเนียบ (Admin)"
+                        >
+                          🗑️ ลบ
                         </button>
                       )}
                     </div>
@@ -1319,18 +1345,36 @@ export function AlumniDirectoryTab({
                                 + บันทึกงาน
                               </button>
                             )}
-                            {isAdmin && onDeleteTrainee && (
+                            {isAdmin && (onDeleteTrainees || onDeleteTrainee) && (
                               <button
                                 type="button"
-                                onClick={() => {
+                                onClick={async () => {
                                   if (
-                                    window.confirm(
-                                      `ต้องการลบรายการของ "${t.name}" หลักสูตร "${t.courseTitle}" (รหัส ${t.id}) ออกจากระบบใช่หรือไม่?\n\n* ข้อมูลจะถูกลบออกจากฐานข้อมูลทันที`
+                                    !window.confirm(
+                                      `ต้องการลบรายการของ "${t.name}" หลักสูตร "${t.courseTitle}" (รหัส ${t.id}) ออกจากระบบใช่หรือไม่?\n\n* ข้อมูลจะถูกลบออกจากฐานข้อมูล Cloud ทันที`
                                     )
                                   ) {
-                                    onDeleteTrainee(t.id);
-                                    setToastMessage(`ลบรายการของ "${t.name}" (${t.courseTitle}) เรียบร้อยแล้ว`);
+                                    return;
                                   }
+                                  if (onDeleteTrainees) {
+                                    const res = await onDeleteTrainees([t.id]);
+                                    if (!res.ok) {
+                                      window.alert(
+                                        res.error || "ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้"
+                                      );
+                                      return;
+                                    }
+                                  } else if (onDeleteTrainee) {
+                                    const ok = await onDeleteTrainee(t.id);
+                                    if (ok === false) {
+                                      window.alert(
+                                        "ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้"
+                                      );
+                                      return;
+                                    }
+                                  }
+                                  setToastMessage(`ลบรายการของ "${t.name}" (${t.courseTitle}) เรียบร้อยแล้ว`);
+                                  setTimeout(() => setToastMessage(null), 5000);
                                 }}
                                 className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
                                 title="ลบรายการวุฒิบัตรนี้ (Admin)"
@@ -1591,6 +1635,38 @@ export function AlumniDirectoryTab({
           }}
         />
       )}
+
+      {/* Delete Alumni Person / Records Modal */}
+      <DeleteAlumniPersonModal
+        person={deleteTargetPerson}
+        onClose={() => setDeleteTargetPerson(null)}
+        onDeleteIds={async (ids) => {
+          if (onDeleteTrainees) {
+            return onDeleteTrainees(ids);
+          }
+          let deletedCount = 0;
+          for (const id of ids) {
+            const ok = await onDeleteTrainee?.(id);
+            if (ok !== false) deletedCount++;
+          }
+          if (deletedCount === 0) {
+            return {
+              ok: false,
+              deletedCount: 0,
+              error: "ไม่สามารถลบข้อมูลได้ กรุณาลองใหม่อีกครั้ง",
+            };
+          }
+          return { ok: true, deletedCount };
+        }}
+        onDeleted={({ personName, deletedCount, remainingCount }) => {
+          setToastMessage(
+            remainingCount === 0
+              ? `✓ ลบ "${personName}" ทั้งบุคคล (${deletedCount} รายการ) ออกจากทำเนียบเรียบร้อยแล้ว`
+              : `✓ ลบประวัติการอบรมของ "${personName}" จำนวน ${deletedCount} หลักสูตรเรียบร้อยแล้ว`
+          );
+          setTimeout(() => setToastMessage(null), 5000);
+        }}
+      />
     </div>
   );
 }

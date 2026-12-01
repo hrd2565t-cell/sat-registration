@@ -34,7 +34,7 @@ interface PersonnelPassportModalProps {
   onAddDuty: (trainee: HistoricalTrainee) => void;
   onVerifyDuty?: (dutyId: string) => void;
   onOpenDigitalPass?: (idCard: string) => void;
-  onDeleteTrainee?: (id: string) => void;
+  onDeleteTrainee?: (id: string) => boolean | void | Promise<boolean | void>;
   isAdmin?: boolean;
 }
 
@@ -568,13 +568,17 @@ export function PersonnelPassportModal({
                       {isAdmin && onDeleteTrainee && (
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             if (
                               window.confirm(
                                 `ต้องการลบประวัติวุฒิบัตรหลักสูตร "${cert.courseTitle}" (รุ่นปี ${cert.yearBE}) ของ ${primary?.name} ออกจากระบบใช่หรือไม่?\n\n* ข้อมูลจะถูกลบออกจากระบบทันที`
                               )
                             ) {
-                              onDeleteTrainee(cert.id);
+                              const ok = await onDeleteTrainee(cert.id);
+                              if (ok === false) {
+                                window.alert("ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้ กรุณาตรวจสอบสิทธิ์ผู้ดูแลระบบหรือลองใหม่อีกครั้ง");
+                                return;
+                              }
                               setToastMessage(`ลบหลักสูตร "${cert.courseTitle}" เรียบร้อยแล้ว`);
                             }
                           }}
