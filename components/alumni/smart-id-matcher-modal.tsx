@@ -33,7 +33,7 @@ export function SmartIdMatcherModal({
   const { trainees } = useAlumniStore();
   const [inputMode, setInputMode] = useState<"file" | "paste">("file");
   const [pastedText, setPastedText] = useState("");
-  const [fileName, setFileName] = useState<string | null>(null);
+  const [, setFileName] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<MatchCandidate[] | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [applyResult, setApplyResult] = useState<{

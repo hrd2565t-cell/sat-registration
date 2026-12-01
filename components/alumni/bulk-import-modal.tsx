@@ -137,7 +137,7 @@ export function BulkImportModal({ onClose, onImport, trainees }: BulkImportModal
               rawGroup
           ).trim();
 
-          const group = rawGroup && AFFILIATION_GROUPS.includes(rawGroup as any)
+          const group = rawGroup && (AFFILIATION_GROUPS as readonly string[]).includes(rawGroup)
             ? rawGroup
             : inferAffiliationGroup(rawGroup || org);
 

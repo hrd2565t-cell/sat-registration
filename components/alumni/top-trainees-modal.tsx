@@ -20,7 +20,7 @@ export function TopTraineesModal({
 
   // Filter & Search states
   const [filterTier, setFilterTier] = useState<"all" | "top" | "tier6" | "tier4">("all");
-  const [selectedGroup, setSelectedGroup] = useState<string>("all");
+  const [selectedGroup] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   // Thai Date Formatter

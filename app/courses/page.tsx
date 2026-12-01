@@ -13,7 +13,6 @@ import {
   getCourseById,
   getDefaultCourse,
   sortCoursesChronologically,
-  type Course,
 } from "@/lib/courses";
 import { useCourses } from "@/lib/courses-store";
 

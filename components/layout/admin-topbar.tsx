@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { logoutAdmin } from "@/lib/admin-auth";
 
 interface AdminTopbarProps {
@@ -14,9 +15,11 @@ export function AdminTopbar({
   userName,
   onMenuClick,
 }: AdminTopbarProps) {
-  const handleLogout = () => {
-    logoutAdmin();
-    window.location.href = "/admin/login";
+  const router = useRouter();
+  const handleLogout = async () => {
+    await logoutAdmin();
+    router.replace("/admin/login");
+    router.refresh();
   };
   return (
     <header className="sticky top-0 z-30 flex h-10 items-center justify-between gap-3 border-b border-[#e5e7eb] bg-white px-3 lg:pl-6 lg:pr-5 print:hidden">

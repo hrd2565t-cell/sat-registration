@@ -10,7 +10,6 @@ import {
   loadSurveyTopics,
   saveSurveyTopics,
   type SurveySkillTopic,
-  type ProposedCourseBlueprint,
 } from "@/lib/future-curriculum-store";
 import { FutureCurriculumPrintModal } from "./future-curriculum-print-modal";
 
@@ -21,7 +20,6 @@ interface FutureCurriculumTabProps {
 export function FutureCurriculumTab({ trainees }: FutureCurriculumTabProps) {
   // State for survey topics (loaded from localStorage with pre-seeded fallback)
   const [topics, setTopics] = useState<SurveySkillTopic[]>([]);
-  const [isClient, setIsClient] = useState(false);
   const [votedTopicIds, setVotedTopicIds] = useState<Record<string, boolean>>({});
 
   // Filter & Search states
@@ -52,19 +50,22 @@ export function FutureCurriculumTab({ trainees }: FutureCurriculumTabProps) {
 
   // Load topics from localStorage on mount
   useEffect(() => {
-    setIsClient(true);
-    const loaded = loadSurveyTopics();
-    setTopics(loaded);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      const loaded = loadSurveyTopics();
+      setTopics(loaded);
 
-    // Read existing user votes from localStorage if present
-    try {
-      const storedVotes = localStorage.getItem("sat_user_voted_topic_ids");
-      if (storedVotes) {
-        setVotedTopicIds(JSON.parse(storedVotes));
+      // Read existing user votes from localStorage if present
+      try {
+        const storedVotes = localStorage.getItem("sat_user_voted_topic_ids");
+        if (storedVotes) {
+          setVotedTopicIds(JSON.parse(storedVotes));
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
+    });
 
     if (typeof window !== "undefined") {
       const origin = window.location.origin;
@@ -73,9 +74,15 @@ export function FutureCurriculumTab({ trainees }: FutureCurriculumTabProps) {
         margin: 2,
         color: { dark: "#16265E", light: "#ffffff" },
       })
-        .then((url) => setSurveyQrDataUrl(url))
+        .then((url) => {
+          if (active) setSurveyQrDataUrl(url);
+        })
         .catch((e) => console.error("Error generating QR:", e));
     }
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Handle upvoting (+1 vote)

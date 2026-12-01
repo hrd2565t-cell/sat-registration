@@ -12,9 +12,6 @@ export const metadata: Metadata = {
     "ตรวจสอบช่วงเวลาการสมัคร การตรวจคุณสมบัติ และการจัดอบรม พร้อมเปรียบเทียบปฏิทินการแข่งขันกีฬา กกท.",
 };
 
-const navLinkClass =
-  "inline-flex h-7 items-center whitespace-nowrap rounded-[4px] font-medium transition-colors";
-
 export default function TimelinePage() {
   return (
     <div className="min-h-screen bg-[#f1f5f6]">

@@ -242,6 +242,7 @@ export function AssociationCoveragePrintModal({
             {/* Header */}
             <div className="flex items-start justify-between border-b-2 border-[#16265E] pb-3.5 gap-4">
               <div className="flex items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src="/sat-logo.png"
                   alt="ตราสัญลักษณ์ กกท."

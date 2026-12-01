@@ -12,7 +12,6 @@ import {
   getGlobalCourseSchedule,
   balanceQuotasToCapacity,
   deriveFiscalYearFromDate,
-  isLegacy50Quota,
   getCourseFiscalYear,
   mergeCourseSakaConfig,
   type Course,
@@ -188,32 +187,6 @@ function syncCoursesSubsetToServer(subset: Course[], deleteIds?: number[]) {
       // Ignore background sync errors in static/read-only environments
     });
   }
-}
-
-function persist(syncToServer = false): boolean {
-  if (typeof window === "undefined") return true;
-  const savedLocal = saveToLocalStorage();
-  if (!savedLocal) {
-    // Storage may be unavailable in private mode or full; the in-memory store still works.
-    return false;
-  }
-  if (
-    syncToServer &&
-    (hasLoadedFromCloud || !isSupabaseConfigured()) &&
-    window.sessionStorage.getItem("sat-admin-authenticated") === "true"
-  ) {
-    fetch("/api/admin/save-defaults", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-admin-authorized": "true",
-      },
-      body: JSON.stringify({ courses: state.courses }),
-    }).catch(() => {
-      // Ignore background sync errors in static/read-only environments
-    });
-  }
-  return true;
 }
 
 /**
@@ -408,7 +381,33 @@ function mapCloudCourse(
   const finalLocation = c.location || seed?.location || "";
   const finalSeats = c.seats || seed?.seats || `จำนวนที่นั่ง ${cap} คน`;
 
-  const rawCloudQuotas = (c as { target_quotas?: any }).target_quotas;
+  const rawCloudQuotas = (c as {
+    target_quotas?: {
+      _globalTimeline?: Record<string, unknown>;
+      _reviews?: Record<string, unknown>;
+      _schedule?: EmbeddedSchedule;
+      _metadata?: {
+        courseObjective?: string;
+        qualifications?: string[];
+        requiredDocuments?: string[];
+        evaluationCriteria?: string[];
+        satSupport?: string[];
+        expensesPolicy?: string;
+        documentConfig?: import("@/lib/courses").CourseDocumentConfig;
+        seatsLeft?: number;
+        announcementFile?: import("@/lib/courses").CourseAnnouncementFile | null;
+        budget?: number;
+        province?: string;
+        fiscalYear?: string;
+        isHistorical?: boolean;
+        historicalCompleted?: number;
+        historicalApplicants?: number;
+        status?: Course["status"];
+        [key: string]: unknown;
+      };
+      [key: string]: unknown;
+    };
+  }).target_quotas;
   if (rawCloudQuotas?._globalTimeline && typeof rawCloudQuotas._globalTimeline === "object") {
     cachedGlobalTimelineByCourseId.set(c.id, rawCloudQuotas._globalTimeline);
   }
@@ -420,7 +419,7 @@ function mapCloudCourse(
     });
   }
   const cloudSchedule = rawCloudQuotas?._schedule as EmbeddedSchedule | undefined;
-  const cloudMeta = rawCloudQuotas?._metadata as Record<string, any> | undefined;
+  const cloudMeta = rawCloudQuotas?._metadata;
 
   const colRegDate = (c as { registration_date?: string }).registration_date;
   const colResDate = (c as { result_date?: string }).result_date;

@@ -127,7 +127,6 @@ export function CourseCard({
   image,
   imageAlt,
   status,
-  seatsLeft,
   title,
   useCustomSchedule,
   registrationDate,

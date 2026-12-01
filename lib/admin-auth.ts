@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 
 export const AUTH_STORAGE_KEY = "sat-admin-authenticated";
 
@@ -131,6 +131,7 @@ export function useIsAdmin(): boolean {
  */
 export function useAdminGuard() {
   const pathname = usePathname();
+  const router = useRouter();
   const isAuthenticated = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
   useEffect(() => {
@@ -142,7 +143,7 @@ export function useAdminGuard() {
         pathname && pathname !== "/admin"
           ? `?next=${encodeURIComponent(pathname)}`
           : "";
-      window.location.href = `/admin/login${nextQuery}`;
+      router.replace(`/admin/login${nextQuery}`);
       return;
     }
 
@@ -153,14 +154,14 @@ export function useAdminGuard() {
           pathname && pathname !== "/admin"
             ? `?next=${encodeURIComponent(pathname)}`
             : "";
-        window.location.href = `/admin/login${nextQuery}`;
+        router.replace(`/admin/login${nextQuery}`);
       }
     });
 
     return () => {
       isCancelled = true;
     };
-  }, [pathname, isAuthenticated]);
+  }, [pathname, isAuthenticated, router]);
 
   return { isAuthenticated };
 }

@@ -644,6 +644,7 @@ export function DutyRecordModal({
                 <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 shadow-2xs">
                   <div className="flex items-center gap-3 min-w-0">
                     {attachmentUrl && attachmentUrl.startsWith("data:image/") ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
                       <img
                         src={attachmentUrl}
                         alt="พรีวิวหลักฐาน"

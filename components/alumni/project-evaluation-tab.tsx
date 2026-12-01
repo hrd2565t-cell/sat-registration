@@ -10,11 +10,9 @@ import {
   computeYearCohortSummary,
   updateCourseCategory,
   saveCourseTarget,
-  getTargetForCourse,
   onStoreChange,
   PAST_YEARS_BE,
   KNOWLEDGE_DIMENSIONS,
-  AFFILIATION_GROUPS,
 } from "@/lib/alumni-store";
 import { loginAdmin } from "@/lib/admin-auth";
 import * as XLSX from "xlsx";
@@ -239,6 +237,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
   }, [trainees]);
 
   const matrixData = useMemo(() => {
+    if (targetRevision < 0) return [];
     const rawMatrix = computeCourseAffiliationMatrix(
       trainees,
       matrixYearFilter === "all" ? "all" : Number(matrixYearFilter)
@@ -832,7 +831,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                     </div>
 
                     <span className="mt-2 text-[10px] font-medium text-gray-500 transform -rotate-45 origin-left sm:rotate-0 sm:origin-center">
-                      '{String(year).slice(2)}
+                      &apos;{String(year).slice(2)}
                     </span>
                   </div>
                 );
@@ -2010,7 +2009,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
             <div>
               <h4 className="text-sm font-bold text-[#16265E] flex items-center gap-1.5">
                 <span>💬</span>
-                <span>คลังคำตอบจริงจากผู้รับการอบรม: "ท่านนำความรู้ไปใช้ในการปฏิบัติหน้าที่อย่างไร"</span>
+                <span>คลังคำตอบจริงจากผู้รับการอบรม: &ldquo;ท่านนำความรู้ไปใช้ในการปฏิบัติหน้าที่อย่างไร&rdquo;</span>
               </h4>
               <p className="text-xs text-gray-500 mt-0.5">
                 เสียงสะท้อนจริงจากโค้ช ผู้ตัดสิน และผู้บริหารกีฬา สามารถคลิกคัดลอกข้อความเพื่อนำไปใช้อ้างอิงในเอกสารสรุปโครงการ
@@ -2078,7 +2077,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                   </div>
 
                   <p className="text-xs text-gray-700 italic leading-relaxed pl-3 border-l-2 border-[#16265E]/40 my-2.5 bg-gray-50/50 py-1.5 rounded-r-lg">
-                    "{q.text}"
+                    &ldquo;{q.text}&rdquo;
                   </p>
 
                   <p className="text-[11px] text-gray-400 pl-3">

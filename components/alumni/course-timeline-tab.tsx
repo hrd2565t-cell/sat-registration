@@ -261,7 +261,7 @@ export function CourseTimelineTab({ trainees, onOpenPassport }: CourseTimelineTa
                       className="py-3 px-1.5 text-center font-mono text-[10.5px] border-l border-blue-900/40 min-w-[34px]"
                       title={`ปีงบประมาณ พ.ศ. ${yr}`}
                     >
-                      '{String(yr).slice(2)}
+                      &apos;{String(yr).slice(2)}
                     </th>
                   ))}
                   <th className="py-3 px-3 text-center font-bold text-emerald-300 min-w-[70px] border-l border-blue-900/50">

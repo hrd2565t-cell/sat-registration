@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useCallback } from "react";
 import Image from "next/image";
 import type { Course } from "@/lib/courses";
 import { getCourseFiscalYear } from "@/lib/courses";
@@ -45,17 +45,20 @@ export function TrainingMapTab({ courses, applications }: TrainingMapTabProps) {
     return Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
   }, [courses]);
 
-  const isYearIncluded = (yr: string) => {
-    if (yearFilterMode === "all") return true;
-    if (yearFilterMode === "single") return yr === selectedSingleYear;
-    if (yearFilterMode === "range") {
-      const num = Number(yr);
-      const min = Math.min(Number(rangeStartYear), Number(rangeEndYear));
-      const max = Math.max(Number(rangeStartYear), Number(rangeEndYear));
-      return num >= min && num <= max;
-    }
-    return true;
-  };
+  const isYearIncluded = useCallback(
+    (yr: string) => {
+      if (yearFilterMode === "all") return true;
+      if (yearFilterMode === "single") return yr === selectedSingleYear;
+      if (yearFilterMode === "range") {
+        const num = Number(yr);
+        const min = Math.min(Number(rangeStartYear), Number(rangeEndYear));
+        const max = Math.max(Number(rangeStartYear), Number(rangeEndYear));
+        return num >= min && num <= max;
+      }
+      return true;
+    },
+    [yearFilterMode, selectedSingleYear, rangeStartYear, rangeEndYear]
+  );
 
   const yearFilterLabel = useMemo(() => {
     if (yearFilterMode === "all") return "ทุกปีงบประมาณ";
@@ -174,7 +177,7 @@ export function TrainingMapTab({ courses, applications }: TrainingMapTabProps) {
       topHosts,
       blindSpots,
     };
-  }, [courses, applications, yearFilterMode, selectedSingleYear, rangeStartYear, rangeEndYear]);
+  }, [courses, applications, isYearIncluded]);
 
   // จังหวัดที่ผ่านการกรองตามภูมิภาค
   const filteredProvinces = useMemo(() => {

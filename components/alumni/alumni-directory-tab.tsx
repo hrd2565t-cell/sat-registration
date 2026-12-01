@@ -9,8 +9,6 @@ import {
   groupTraineesByPerson,
   updatePersonAffiliation,
   isCloudConfigured,
-  getCloudSyncStatus,
-  type UniquePersonTrainee,
 } from "@/lib/alumni-store";
 import { loginAdmin } from "@/lib/admin-auth";
 import * as XLSX from "xlsx";
@@ -688,7 +686,7 @@ export function AlumniDirectoryTab({
               <select
                 value={sortBy}
                 onChange={(e) => {
-                  setSortBy(e.target.value as any);
+                  setSortBy(e.target.value as "default" | "most_courses" | "least_courses" | "name_asc" | "latest_year");
                   setCurrentPage(1);
                 }}
                 className={`w-full rounded-lg border p-2 text-xs focus:border-[#16265E] focus:outline-hidden font-semibold transition-colors ${
@@ -932,7 +930,7 @@ export function AlumniDirectoryTab({
                               >
                                 {c.courseTitle}
                                 <span className="text-[9px] text-gray-400 font-mono ml-0.5">
-                                  '{String(c.yearBE).slice(2)}
+                                  &apos;{String(c.yearBE).slice(2)}
                                 </span>
                               </span>
                             ))}

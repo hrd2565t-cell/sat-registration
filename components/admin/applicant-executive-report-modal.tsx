@@ -123,46 +123,55 @@ function ApplicantPhotoCell({
   name: string;
 }) {
   const photoDoc = documents?.find((d) => d.kind === "photo");
-  const [photoUrl, setPhotoUrl] = useState<string | null>(
-    photoDoc?.dataUrl?.startsWith("data:") ? photoDoc.dataUrl : null
+  const photoKey = photoDoc
+    ? `${photoDoc.id ?? ""}:${photoDoc.name ?? ""}:${photoDoc.dataUrl ?? ""}`
+    : "";
+  const inlinePhotoUrl = photoDoc?.dataUrl?.startsWith("data:")
+    ? photoDoc.dataUrl
+    : null;
+  const [loadedPhoto, setLoadedPhoto] = useState<{ key: string; url: string } | null>(
+    null
   );
 
   useEffect(() => {
+    if (!photoDoc || inlinePhotoUrl) {
+      return;
+    }
     let active = true;
-    if (!photoDoc) {
-      setPhotoUrl(null);
-      return;
-    }
-    if (photoDoc.dataUrl?.startsWith("data:")) {
-      setPhotoUrl(photoDoc.dataUrl);
-      return;
-    }
-    if (typeof window !== "undefined") {
-      const cached = sessionStorage.getItem(`sat-doc-${photoDoc.id}`);
-      if (cached) {
-        setPhotoUrl(cached);
-        return;
-      }
-    }
+    const targetKey = photoKey;
+    const docId = photoDoc.id;
+    const docName = photoDoc.name;
+    const docDataUrl = photoDoc.dataUrl;
+
     (async () => {
-      if (photoDoc.id) {
-        const localDoc = await getDocumentFromStorage(photoDoc.id, photoDoc.name);
-        if (active && localDoc?.dataUrl) {
-          setPhotoUrl(localDoc.dataUrl);
+      if (typeof window !== "undefined") {
+        const cached = sessionStorage.getItem(`sat-doc-${docId}`);
+        if (active && cached) {
+          setLoadedPhoto({ key: targetKey, url: cached });
           return;
         }
       }
-      if (photoDoc.dataUrl) {
-        const resolved = await resolveSupabaseDocumentUrl(photoDoc.dataUrl);
+      if (docId) {
+        const localDoc = await getDocumentFromStorage(docId, docName);
+        if (active && localDoc?.dataUrl) {
+          setLoadedPhoto({ key: targetKey, url: localDoc.dataUrl });
+          return;
+        }
+      }
+      if (docDataUrl) {
+        const resolved = await resolveSupabaseDocumentUrl(docDataUrl);
         if (active && resolved) {
-          setPhotoUrl(resolved);
+          setLoadedPhoto({ key: targetKey, url: resolved });
         }
       }
     })();
     return () => {
       active = false;
     };
-  }, [photoDoc?.id, photoDoc?.name, photoDoc?.dataUrl]);
+  }, [photoDoc, photoKey, inlinePhotoUrl]);
+
+  const photoUrl =
+    inlinePhotoUrl ?? (loadedPhoto?.key === photoKey ? loadedPhoto.url : null);
 
   return (
     <div className="relative mx-auto h-12 w-10 shrink-0 overflow-hidden rounded-[4px] border border-gray-300 bg-gray-100 shadow-2xs print:border-gray-400">
@@ -194,40 +203,25 @@ export function ApplicantExecutiveReportModal({
   const printDocRef = useRef<HTMLDivElement>(null);
   const [savedNotice, setSavedNotice] = useState<string>("");
 
-  // Map เก็บตัวเลขลำดับของผู้สมัครแต่ละคน (แก้ไขตัวเลขได้โดยตรง)
-  const [orderMap, setOrderMap] = useState<Record<string, number>>(() => {
-    const initial: Record<string, number> = {};
+  // Map เก็บตัวเลขลำดับที่แก้ไขชั่วคราวก่อนบันทึกลง Store
+  const [orderOverrides, setOrderOverrides] = useState<Record<string, number>>({});
+
+  const orderMap = useMemo(() => {
+    const map: Record<string, number> = {};
     applicants.forEach((app, idx) => {
-      initial[app.ref] = app.candidateOrder ?? idx + 1;
+      map[app.ref] = orderOverrides[app.ref] ?? app.candidateOrder ?? idx + 1;
     });
-    return initial;
-  });
+    return map;
+  }, [applicants, orderOverrides]);
 
   // รายชื่อผู้สมัครที่เรียงตามลำดับที่ผู้บริหารกำหนด
-  const [sortedApplicants, setSortedApplicants] = useState<ApplicantRecord[]>(() => {
+  const sortedApplicants = useMemo(() => {
     return [...applicants].sort((a, b) => {
       const ordA = a.candidateOrder ?? 999999;
       const ordB = b.candidateOrder ?? 999999;
       if (ordA !== ordB) return ordA - ordB;
       return Date.parse(a.submittedAt) - Date.parse(b.submittedAt);
     });
-  });
-
-  // Sync state เมื่อ applicants prop เปลี่ยน
-  useEffect(() => {
-    const nextMap: Record<string, number> = {};
-    applicants.forEach((app, idx) => {
-      nextMap[app.ref] = app.candidateOrder ?? idx + 1;
-    });
-    setOrderMap(nextMap);
-
-    const nextSorted = [...applicants].sort((a, b) => {
-      const ordA = a.candidateOrder ?? 999999;
-      const ordB = b.candidateOrder ?? 999999;
-      if (ordA !== ordB) return ordA - ordB;
-      return Date.parse(a.submittedAt) - Date.parse(b.submittedAt);
-    });
-    setSortedApplicants(nextSorted);
   }, [applicants]);
 
   useEffect(() => {
@@ -318,7 +312,7 @@ export function ApplicantExecutiveReportModal({
   const handleOrderChange = (ref: string, val: string) => {
     const num = parseInt(val, 10);
     const newOrder = Number.isFinite(num) && num > 0 ? num : 0;
-    setOrderMap((prev) => ({
+    setOrderOverrides((prev) => ({
       ...prev,
       [ref]: newOrder,
     }));
@@ -344,8 +338,8 @@ export function ApplicantExecutiveReportModal({
       if (ordA !== ordB) return ordA - ordB;
       return Date.parse(a.submittedAt) - Date.parse(b.submittedAt);
     });
-    setSortedApplicants(nextSorted);
     persistRankings(orderMap, nextSorted);
+    setOrderOverrides({});
     setSavedNotice("✓ จัดเรียงและบันทึกลำดับขึ้น Cloud เรียบร้อยแล้ว (เปิดครั้งต่อไปจะแสดงตามลำดับนี้เสมอ)");
     setTimeout(() => setSavedNotice(""), 4500);
   };
@@ -353,6 +347,7 @@ export function ApplicantExecutiveReportModal({
   // บันทึกลำดับเมื่อออกจากช่อง input (onBlur)
   const handleAutoSave = () => {
     persistRankings(orderMap, sortedApplicants);
+    setOrderOverrides({});
   };
 
   // รีเซ็ตลำดับกลับไปตามเวลาที่ยื่นใบสมัครเดิม
@@ -367,9 +362,8 @@ export function ApplicantExecutiveReportModal({
     defaultSorted.forEach((app, idx) => {
       newMap[app.ref] = idx + 1;
     });
-    setOrderMap(newMap);
-    setSortedApplicants(defaultSorted);
     persistRankings(newMap, defaultSorted);
+    setOrderOverrides({});
     setSavedNotice("✓ รีเซ็ตลำดับกลับตามเวลาที่ยื่นสมัครเรียบร้อยแล้ว");
     setTimeout(() => setSavedNotice(""), 4500);
   };
@@ -648,7 +642,7 @@ export function ApplicantExecutiveReportModal({
               <span className="flex items-center gap-1.5">
                 <span>💡</span>
                 <span>
-                  <strong>การจัดลำดับ:</strong> สามารถพิมพ์ตัวเลขในช่อง <strong>"ลำดับ"</strong> ได้โดยตรง (ระบบจะบันทึกอัตโนมัติ) และกดปุ่ม <strong>"🔄 จัดเรียงและบันทึกลำดับ"</strong> เพื่อสลับแถว เมื่อเปิดเข้ามาใหม่ครั้งต่อไปจะจดจำลำดับนี้เสมอ
+                  <strong>การจัดลำดับ:</strong> สามารถพิมพ์ตัวเลขในช่อง <strong>&ldquo;ลำดับ&rdquo;</strong> ได้โดยตรง (ระบบจะบันทึกอัตโนมัติ) และกดปุ่ม <strong>&ldquo;🔄 จัดเรียงและบันทึกลำดับ&rdquo;</strong> เพื่อสลับแถว เมื่อเปิดเข้ามาใหม่ครั้งต่อไปจะจดจำลำดับนี้เสมอ
                 </span>
               </span>
             </div>

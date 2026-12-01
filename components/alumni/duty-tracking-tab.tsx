@@ -22,7 +22,7 @@ export function DutyTrackingTab({
 }: DutyTrackingTabProps) {
   const [filterMode, setFilterMode] = useState<"all" | "pending" | "verified">("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedSport, setSelectedSport] = useState("all");
+  const [selectedSport] = useState("all");
 
   // Pagination State: 5 items per page
   const PAGE_SIZE = 5;
@@ -370,7 +370,7 @@ export function DutyTrackingTab({
                     )}
                   </div>
                   <p className="text-gray-700 italic leading-relaxed pl-5 border-l-2 border-[#16265E]/30">
-                    "{duty.knowledgeApplied}"
+                    &ldquo;{duty.knowledgeApplied}&rdquo;
                   </p>
                   {duty.knowledgeDimensions && duty.knowledgeDimensions.length > 0 && (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-blue-100 pl-5">

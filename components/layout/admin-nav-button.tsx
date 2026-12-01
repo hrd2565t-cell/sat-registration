@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { logoutAdmin, useIsAdmin } from "@/lib/admin-auth";
 
 interface AdminNavButtonProps {
@@ -12,6 +13,7 @@ export function AdminNavButton({
   compact = false,
   variant = "primary",
 }: AdminNavButtonProps) {
+  const router = useRouter();
   const isAdmin = useIsAdmin();
 
   const sizeClass = compact
@@ -44,9 +46,10 @@ export function AdminNavButton({
       </Link>
       <button
         type="button"
-        onClick={() => {
-          logoutAdmin();
-          window.location.href = "/";
+        onClick={async () => {
+          await logoutAdmin();
+          router.push("/");
+          router.refresh();
         }}
         title="ออกจากระบบผู้ดูแลระบบ เพื่อดูในมุมมองผู้สมัครทั่วไป"
         className={

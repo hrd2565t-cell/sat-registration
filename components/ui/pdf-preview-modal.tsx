@@ -25,9 +25,11 @@ export function PdfPreviewModal({
   fileName,
   fileSize,
 }: PdfPreviewModalProps) {
-  const [resolvedBlobUrl, setResolvedBlobUrl] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [asyncState, setAsyncState] = useState<{
+    key: string;
+    url: string | null;
+    error: string | null;
+  } | null>(null);
 
   // คำนวณ URL ที่ปลอดภัยที่สุดสำหรับเปิดดูเอกสาร PDF
   const targetUrl = useMemo(() => {
@@ -46,6 +48,25 @@ export function PdfPreviewModal({
     }
     return null;
   }, [courseId, pdfUrl]);
+
+  const isImmediateUrl = Boolean(
+    targetUrl &&
+      (targetUrl.startsWith("/") ||
+        targetUrl.startsWith("data:") ||
+        targetUrl.startsWith("blob:") ||
+        !targetUrl.includes("/sat-documents/"))
+  );
+  const needsAsyncResolve = Boolean(isOpen && targetUrl && !isImmediateUrl);
+  const resolvedBlobUrl = !isOpen || !targetUrl
+    ? null
+    : isImmediateUrl
+      ? targetUrl
+      : asyncState?.key === targetUrl
+        ? asyncState.url
+        : null;
+  const isLoading = Boolean(needsAsyncResolve && asyncState?.key !== targetUrl);
+  const loadError =
+    needsAsyncResolve && asyncState?.key === targetUrl ? asyncState.error : null;
 
   // URL สำหรับปุ่มดาวน์โหลดไฟล์จริง
   const downloadUrl = useMemo(() => {
@@ -77,59 +98,38 @@ export function PdfPreviewModal({
 
   // จัดการ resolve URL กรณีเป็น private Supabase Storage URL โดยตรง
   useEffect(() => {
+    if (!needsAsyncResolve || !targetUrl) {
+      return;
+    }
+
     let isMounted = true;
+    const resolvingKey = targetUrl;
 
-    if (!isOpen || !targetUrl) {
-      setResolvedBlobUrl(null);
-      setIsLoading(false);
-      setLoadError(null);
-      return;
-    }
-
-    // กรณีเป็น API route ภายใน หรือ data: / blob: ให้ใช้ได้ทันที
-    if (
-      targetUrl.startsWith("/") ||
-      targetUrl.startsWith("data:") ||
-      targetUrl.startsWith("blob:")
-    ) {
-      setResolvedBlobUrl(targetUrl);
-      setIsLoading(false);
-      setLoadError(null);
-      return;
-    }
-
-    // กรณีเป็น external Supabase URL ที่มี /sat-documents/
-    if (targetUrl.includes("/sat-documents/")) {
-      setIsLoading(true);
-      setLoadError(null);
-      (async () => {
-        try {
-          const resolved = await resolveSupabaseDocumentUrl(targetUrl);
-          if (!isMounted) return;
-          if (resolved) {
-            setResolvedBlobUrl(resolved);
-          } else {
-            setResolvedBlobUrl(targetUrl);
-          }
-        } catch (err) {
-          if (isMounted) {
-            console.warn("Failed to resolve PDF url:", err);
-            setLoadError("ไม่สามารถเชื่อมต่อไฟล์ในพื้นที่จัดเก็บได้");
-          }
-        } finally {
-          if (isMounted) setIsLoading(false);
+    (async () => {
+      try {
+        const resolved = await resolveSupabaseDocumentUrl(resolvingKey);
+        if (!isMounted) return;
+        setAsyncState({
+          key: resolvingKey,
+          url: resolved || resolvingKey,
+          error: null,
+        });
+      } catch (err) {
+        if (isMounted) {
+          console.warn("Failed to resolve PDF url:", err);
+          setAsyncState({
+            key: resolvingKey,
+            url: null,
+            error: "ไม่สามารถเชื่อมต่อไฟล์ในพื้นที่จัดเก็บได้",
+          });
         }
-      })();
-      return;
-    }
-
-    setResolvedBlobUrl(targetUrl);
-    setIsLoading(false);
+      }
+    })();
 
     return () => {
       isMounted = false;
     };
-  }, [isOpen, targetUrl]);
+  }, [needsAsyncResolve, targetUrl]);
 
   // ล้าง Object URL เมื่อปิดหน้าต่าง เพื่อป้องกัน Memory Leak
   useEffect(() => {

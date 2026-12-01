@@ -72,32 +72,37 @@ function SurveyContent() {
 
   // Load topics & user votes on mount
   useEffect(() => {
-    const loaded = loadSurveyTopics();
-    setTopics(loaded);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      const loaded = loadSurveyTopics();
+      setTopics(loaded);
+
+      try {
+        const storedVotes = localStorage.getItem("sat_user_voted_topic_ids");
+        if (storedVotes) {
+          setVotedTopicIds(JSON.parse(storedVotes));
+        }
+        const storedAffil = localStorage.getItem("sat_user_survey_affil");
+        if (storedAffil) {
+          setUserAffiliation(storedAffil);
+        }
+      } catch {
+        // ignore
+      }
+    });
 
     void fetchSurveyTopicsFromCloud().then((cloudTopics) => {
-      if (cloudTopics && cloudTopics.length > 0) {
+      if (active && cloudTopics && cloudTopics.length > 0) {
         setTopics(cloudTopics);
       }
     });
 
-    try {
-      const storedVotes = localStorage.getItem("sat_user_voted_topic_ids");
-      if (storedVotes) {
-        setVotedTopicIds(JSON.parse(storedVotes));
-      }
-      const storedAffil = localStorage.getItem("sat_user_survey_affil");
-      if (storedAffil) {
-        setUserAffiliation(storedAffil);
-      }
-    } catch {
-      // ignore
-    }
-
     const unsubscribe = subscribeSurveyTopicsRealtime((cloudTopics) => {
-      setTopics(cloudTopics);
+      if (active) setTopics(cloudTopics);
     });
     return () => {
+      active = false;
       unsubscribe();
     };
   }, []);
@@ -489,7 +494,7 @@ function SurveyContent() {
 
         {/* Step 3: Interactive Voting Cards Grid (Mobile-First) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {filteredTopics.map((topic, idx) => {
+          {filteredTopics.map((topic) => {
             const hasVoted = Boolean(votedTopicIds[topic.id]);
 
             return (

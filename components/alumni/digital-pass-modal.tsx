@@ -335,6 +335,7 @@ export function DigitalPassModal({
           <div className="relative mt-4 flex flex-col items-center rounded-2xl bg-white p-3.5 text-gray-900 shadow-md">
             <div className="relative overflow-hidden rounded-xl border border-gray-100 bg-white p-1">
               {qrDataUrl ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
                 <img
                   src={qrDataUrl}
                   alt="Accreditation Verification QR"

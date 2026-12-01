@@ -4,6 +4,64 @@ import { useEffect, useRef, useState } from "react";
 import type { ProvinceInfo } from "@/lib/provinces";
 import type { Course } from "@/lib/courses";
 
+interface GeoJsonFeature {
+  properties?: {
+    nameTh?: string;
+    name?: string;
+    regionNameTh?: string;
+  };
+}
+
+interface GeoJsonCollection {
+  type: string;
+  features?: GeoJsonFeature[];
+}
+
+interface LeafletLayer {
+  setStyle: (style: Record<string, unknown>) => void;
+  bringToFront: () => void;
+  bindTooltip: (html: string, opts: Record<string, unknown>) => void;
+  on: (handlers: Record<string, (e: LeafletLayerEvent) => void>) => void;
+  bindPopup: (content: HTMLElement, opts: Record<string, unknown>) => void;
+}
+
+interface LeafletLayerEvent {
+  target: LeafletLayer;
+}
+
+interface LeafletGeoJsonLayer {
+  addTo: (map: LeafletMapInstance) => LeafletGeoJsonLayer;
+  resetStyle: (layer: LeafletLayer) => void;
+  getBounds: () => unknown;
+}
+
+interface LeafletMapInstance {
+  remove: () => void;
+  fitBounds: (bounds: unknown, opts?: Record<string, unknown>) => void;
+}
+
+interface LeafletGlobal {
+  map: (el: HTMLElement, opts: Record<string, unknown>) => LeafletMapInstance;
+  tileLayer: (
+    url: string,
+    opts: Record<string, unknown>
+  ) => { addTo: (map: LeafletMapInstance) => void };
+  geoJSON: (
+    data: GeoJsonCollection,
+    opts: {
+      style: (feature?: GeoJsonFeature) => Record<string, unknown>;
+      onEachFeature: (feature: GeoJsonFeature, layer: LeafletLayer) => void;
+    }
+  ) => LeafletGeoJsonLayer;
+  Browser: {
+    ie?: boolean;
+    opera?: boolean;
+    edge?: boolean;
+  };
+}
+
+type LeafletWindow = Window & { L?: LeafletGlobal };
+
 interface RealLeafletMapProps {
   provinces: ProvinceInfo[];
   freqMap: Record<
@@ -26,11 +84,13 @@ export function RealLeafletMap({
   selectedYear = "all",
 }: RealLeafletMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<any>(null);
-  const geoJsonLayerRef = useRef<any>(null);
+  const mapInstanceRef = useRef<LeafletMapInstance | null>(null);
+  const geoJsonLayerRef = useRef<LeafletGeoJsonLayer | null>(null);
   const [loadStatus, setLoadStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [geoData, setGeoData] = useState<any>(null);
-  const [activeProvinceCount, setActiveProvinceCount] = useState(0);
+  const [geoData, setGeoData] = useState<GeoJsonCollection | null>(null);
+  const activeProvinceCount = Object.values(freqMap).filter(
+    (d) => d.courses.length > 0
+  ).length;
 
   // 1. โหลดข้อมูล GeoJSON ขอบเขต 77 จังหวัดประเทศไทย (บันทึกไว้ใน /data/thailand-provinces.geojson)
   useEffect(() => {
@@ -83,16 +143,9 @@ export function RealLeafletMap({
   useEffect(() => {
     let isMounted = true;
 
-    // คำนวณจำนวนจังหวัดที่มีการจัดอบรม
-    let countActive = 0;
-    Object.values(freqMap).forEach((d) => {
-      if (d.courses.length > 0) countActive++;
-    });
-    setActiveProvinceCount(countActive);
-
     const initMap = () => {
       if (!isMounted || !containerRef.current || !geoData) return;
-      const L = (window as any).L;
+      const L = (window as LeafletWindow).L;
       if (!L) {
         setLoadStatus("error");
         return;
@@ -135,8 +188,8 @@ export function RealLeafletMap({
 
         // 3. สร้างเลเยอร์ Choropleth ขอบเขต 77 จังหวัด
         const geoLayer = L.geoJSON(geoData, {
-          style: (feature: any) => {
-            const nameTh = feature?.properties?.nameTh || feature?.properties?.name;
+          style: (feature?: GeoJsonFeature) => {
+            const nameTh = feature?.properties?.nameTh || feature?.properties?.name || "";
             const data = freqMap[nameTh] || { courses: [] };
             const courseCount = data.courses.length;
             const hasCourses = courseCount > 0;
@@ -150,8 +203,8 @@ export function RealLeafletMap({
               fillOpacity: hasCourses ? (courseCount >= 3 ? 0.92 : courseCount === 2 ? 0.88 : 0.85) : 0.15,
             };
           },
-          onEachFeature: (feature: any, layer: any) => {
-            const nameTh = feature?.properties?.nameTh || feature?.properties?.name;
+          onEachFeature: (feature: GeoJsonFeature, layer: LeafletLayer) => {
+            const nameTh = feature?.properties?.nameTh || feature?.properties?.name || "";
             const regionNameTh = feature?.properties?.regionNameTh || "ประเทศไทย";
             const data = freqMap[nameTh] || {
               courses: [],
@@ -184,7 +237,7 @@ export function RealLeafletMap({
 
             // Effect เมื่อ Hover
             layer.on({
-              mouseover: (e: any) => {
+              mouseover: (e: LeafletLayerEvent) => {
                 const target = e.target;
                 target.setStyle({
                   weight: 2.5,
@@ -195,7 +248,7 @@ export function RealLeafletMap({
                   target.bringToFront();
                 }
               },
-              mouseout: (e: any) => {
+              mouseout: (e: LeafletLayerEvent) => {
                 geoLayer.resetStyle(e.target);
               },
               click: () => {
@@ -274,7 +327,7 @@ export function RealLeafletMap({
         // ปรับขนาดให้อยู่กึ่งกลางประเทศพอดี
         try {
           map.fitBounds(geoLayer.getBounds(), { padding: [15, 15] });
-        } catch (e) {
+        } catch {
           // ignore
         }
 
@@ -287,7 +340,7 @@ export function RealLeafletMap({
 
     // โหลด Leaflet CSS & JS อัตโนมัติในเบราว์เซอร์
     if (typeof window !== "undefined") {
-      if ((window as any).L && geoData) {
+      if ((window as LeafletWindow).L && geoData) {
         initMap();
       } else {
         const cssLink = document.createElement("link");

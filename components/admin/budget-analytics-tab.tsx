@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useCallback } from "react";
 import Image from "next/image";
 import { type Course, getCourseFiscalYear } from "@/lib/courses";
 import type { ApplicantRecord } from "@/lib/applications-store";
@@ -23,32 +23,9 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
   const [editingHistoricalCourse, setEditingHistoricalCourse] = useState<Course | null>(null);
   const [isHistoricalDialogOpen, setIsHistoricalDialogOpen] = useState(false);
-  const [inlineBudgets, setInlineBudgets] = useState<Record<number, string>>(() => {
-    const map: Record<number, string> = {};
-    courses.forEach((c) => {
-      map[c.id] = c.budget !== undefined ? String(c.budget) : "";
-    });
-    return map;
-  });
+  const [draftBudgets, setDraftBudgets] = useState<Record<number, string>>({});
   const [savedNotices, setSavedNotices] = useState<Record<number, boolean>>({});
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
-
-  // ซิงก์ค่าในช่อง input ของตาราง (inlineBudgets) ให้ตรงกับ courses เสมอ
-  // เพื่อไม่ให้ค่าเก่าที่ค้างใน state บดบังงบประมาณใหม่ที่เพิ่งบันทึกจาก Dialog หรือจาก Cloud
-  useEffect(() => {
-    setInlineBudgets((prev) => {
-      const next: Record<number, string> = { ...prev };
-      let changed = false;
-      for (const c of courses) {
-        const expected = c.budget !== undefined ? String(c.budget) : "";
-        if (prev[c.id] !== expected) {
-          next[c.id] = expected;
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [courses]);
 
   // คำนวณรายชื่อปีงบประมาณที่มีทั้งหมดในระบบ (เรียงจากปีล่าสุดไปอดีต)
   const availableYears = useMemo(() => {
@@ -64,17 +41,20 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
     return Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
   }, [courses]);
 
-  const isYearIncluded = (yr: string) => {
-    if (yearFilterMode === "all") return true;
-    if (yearFilterMode === "single") return yr === selectedSingleYear;
-    if (yearFilterMode === "range") {
-      const num = Number(yr);
-      const min = Math.min(Number(rangeStartYear), Number(rangeEndYear));
-      const max = Math.max(Number(rangeStartYear), Number(rangeEndYear));
-      return num >= min && num <= max;
-    }
-    return true;
-  };
+  const isYearIncluded = useCallback(
+    (yr: string) => {
+      if (yearFilterMode === "all") return true;
+      if (yearFilterMode === "single") return yr === selectedSingleYear;
+      if (yearFilterMode === "range") {
+        const num = Number(yr);
+        const min = Math.min(Number(rangeStartYear), Number(rangeEndYear));
+        const max = Math.max(Number(rangeStartYear), Number(rangeEndYear));
+        return num >= min && num <= max;
+      }
+      return true;
+    },
+    [yearFilterMode, selectedSingleYear, rangeStartYear, rangeEndYear]
+  );
 
   const yearFilterLabel = useMemo(() => {
     if (yearFilterMode === "all") return "ทุกปีงบประมาณ";
@@ -95,7 +75,8 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
       let yrApplicants = 0;
 
       yrCourses.forEach((c) => {
-        const bVal = c.budget !== undefined ? c.budget : (Number(inlineBudgets[c.id]) || 0);
+        const draftStr = draftBudgets[c.id];
+        const bVal = draftStr !== undefined ? Number(draftStr) || 0 : c.budget ?? 0;
         yrBudget += bVal;
         yrCapacity += c.capacity || 40;
 
@@ -122,7 +103,7 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
         avgCostPerTrainee,
       };
     });
-  }, [availableYears, courses, applications, inlineBudgets]);
+  }, [availableYears, courses, applications, draftBudgets]);
 
   // คำนวณสถิติภาพรวมงบประมาณตามปีที่เลือก (หรือช่วงปี)
   const stats = useMemo(() => {
@@ -143,9 +124,22 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
       external: 0,
     };
 
-    const courseMetrics = filtered.map((course) => {
+    const courseMetrics: Array<
+      Course & {
+        fiscalYear: string;
+        applicantCount: number;
+        approvedCount: number;
+        budgetVal: number;
+        costPerHead: number;
+        costPerApplicant: number;
+      }
+    > = [];
+
+    for (const course of filtered) {
       const cap = course.capacity || 40;
-      const budgetVal = course.budget !== undefined ? course.budget : (Number(inlineBudgets[course.id]) || 0);
+      const draftStr = draftBudgets[course.id];
+      const budgetVal =
+        draftStr !== undefined ? Number(draftStr) || 0 : course.budget ?? 0;
 
       let approvedCount = 0;
       let applicantCount = 0;
@@ -185,7 +179,7 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
         targetGroupInvestments.external += (budgetVal * (quotas.external || 0)) / quotaSum;
       }
 
-      return {
+      courseMetrics.push({
         ...course,
         fiscalYear: getCourseFiscalYear(course),
         applicantCount,
@@ -193,8 +187,8 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
         budgetVal,
         costPerHead,
         costPerApplicant,
-      };
-    });
+      });
+    }
 
     const averageCostPerTrainee = totalApproved > 0 && totalBudget > 0
       ? Math.round(totalBudget / totalApproved)
@@ -218,21 +212,28 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
       courseMetrics,
       targetGroupInvestments,
     };
-  }, [courses, applications, inlineBudgets, yearFilterMode, selectedSingleYear, rangeStartYear, rangeEndYear]);
+  }, [courses, applications, draftBudgets, isYearIncluded]);
 
   // จัดการบันทึกงบประมาณแบบรวดเร็วผ่านตาราง (Quick Inline Edit)
   const handleInlineBudgetChange = (courseId: number, val: string) => {
-    setInlineBudgets((prev) => ({ ...prev, [courseId]: val }));
+    setDraftBudgets((prev) => ({ ...prev, [courseId]: val }));
   };
 
   const handleSaveInlineBudget = (courseId: number, onlyIfChanged = false) => {
-    const raw = inlineBudgets[courseId] ?? "";
-    const num = raw.trim() ? Number(raw.replace(/,/g, "")) : undefined;
     const targetCourse = courses.find((c) => c.id === courseId);
+    const raw =
+      draftBudgets[courseId] ??
+      (targetCourse?.budget !== undefined ? String(targetCourse.budget) : "");
+    const num = raw.trim() ? Number(raw.replace(/,/g, "")) : undefined;
     if (onlyIfChanged && targetCourse && targetCourse.budget === num) {
       return;
     }
     updateCourse(courseId, { budget: num });
+    setDraftBudgets((prev) => {
+      const next = { ...prev };
+      delete next[courseId];
+      return next;
+    });
     setSavedNotices((prev) => ({ ...prev, [courseId]: true }));
     setTimeout(() => {
       setSavedNotices((prev) => ({ ...prev, [courseId]: false }));
@@ -823,7 +824,7 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
                       <div className="inline-flex items-center gap-1">
                         <input
                           type="number"
-                          value={inlineBudgets[course.id] ?? (course.budget !== undefined ? String(course.budget) : "")}
+                          value={draftBudgets[course.id] ?? (course.budget !== undefined ? String(course.budget) : "")}
                           onChange={(e) => handleInlineBudgetChange(course.id, e.target.value)}
                           onBlur={() => handleSaveInlineBudget(course.id, true)}
                           onKeyDown={(e) => {

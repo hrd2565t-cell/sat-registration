@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, Suspense } from "react";
+import { useState, Suspense } from "react";
 import Link from "next/link";
 import { Header } from "@/components/layout/header";
 import { AppHeaderNav } from "@/components/layout/app-header-nav";
@@ -43,13 +43,10 @@ function AlumniContent() {
   } = useAlumniStore();
 
   const [activeTab, setActiveTab] = useState<"directory" | "duty" | "evaluation" | "timeline" | "future" | "claims">("directory");
-
-  // Protect duty and claims tab: If non-admin user lands on or switches to admin tabs, smoothly redirect to directory
-  useEffect(() => {
-    if (!isAdmin && (activeTab === "duty" || activeTab === "claims")) {
-      setActiveTab("directory");
-    }
-  }, [isAdmin, activeTab]);
+  const effectiveTab =
+    !isAdmin && (activeTab === "duty" || activeTab === "claims")
+      ? "directory"
+      : activeTab;
   const [passportIdCard, setPassportIdCard] = useState<string | null>(null);
   const [digitalPassIdCard, setDigitalPassIdCard] = useState<string | null>(null);
   const [dutyTargetTrainee, setDutyTargetTrainee] = useState<HistoricalTrainee | null>(null);
@@ -283,7 +280,7 @@ function AlumniContent() {
             type="button"
             onClick={() => setActiveTab("directory")}
             className={`flex items-center gap-2 border-b-2 py-3 px-5 text-sm font-bold transition-all ${
-              activeTab === "directory"
+              effectiveTab === "directory"
                 ? "border-[#16265E] text-[#16265E]"
                 : "border-transparent text-gray-500 hover:text-gray-800"
             }`}
@@ -300,7 +297,7 @@ function AlumniContent() {
               type="button"
               onClick={() => setActiveTab("duty")}
               className={`flex items-center gap-2 border-b-2 py-3 px-5 text-sm font-bold transition-all ${
-                activeTab === "duty"
+                effectiveTab === "duty"
                   ? "border-[#16265E] text-[#16265E]"
                   : "border-transparent text-gray-500 hover:text-gray-800"
               }`}
@@ -318,7 +315,7 @@ function AlumniContent() {
               type="button"
               onClick={() => setActiveTab("claims")}
               className={`flex items-center gap-2 border-b-2 py-3 px-5 text-sm font-bold transition-all ${
-                activeTab === "claims"
+                effectiveTab === "claims"
                   ? "border-amber-500 text-amber-700"
                   : "border-transparent text-gray-500 hover:text-gray-800"
               }`}
@@ -337,7 +334,7 @@ function AlumniContent() {
             type="button"
             onClick={() => setActiveTab("evaluation")}
             className={`flex items-center gap-2 border-b-2 py-3 px-5 text-sm font-bold transition-all ${
-              activeTab === "evaluation"
+              effectiveTab === "evaluation"
                 ? "border-[#16265E] text-[#16265E]"
                 : "border-transparent text-gray-500 hover:text-gray-800"
             }`}
@@ -350,7 +347,7 @@ function AlumniContent() {
             type="button"
             onClick={() => setActiveTab("timeline")}
             className={`flex items-center gap-2 border-b-2 py-3 px-5 text-sm font-bold transition-all ${
-              activeTab === "timeline"
+              effectiveTab === "timeline"
                 ? "border-[#16265E] text-[#16265E]"
                 : "border-transparent text-gray-500 hover:text-gray-800"
             }`}
@@ -366,7 +363,7 @@ function AlumniContent() {
             type="button"
             onClick={() => setActiveTab("future")}
             className={`flex items-center gap-2 border-b-2 py-3 px-5 text-sm font-bold transition-all ${
-              activeTab === "future"
+              effectiveTab === "future"
                 ? "border-[#16265E] text-[#16265E]"
                 : "border-transparent text-gray-500 hover:text-gray-800"
             }`}
@@ -380,7 +377,7 @@ function AlumniContent() {
         </div>
 
         {/* Tab Content Display */}
-        {activeTab === "directory" && (
+        {effectiveTab === "directory" && (
           <AlumniDirectoryTab
             trainees={trainees}
             onOpenPassport={(idCard) => setPassportIdCard(idCard)}
@@ -393,7 +390,7 @@ function AlumniContent() {
           />
         )}
 
-        {isAdmin && activeTab === "duty" && (
+        {isAdmin && effectiveTab === "duty" && (
           <DutyTrackingTab
             trainees={trainees}
             onOpenPassport={(idCard) => setPassportIdCard(idCard)}
@@ -404,22 +401,22 @@ function AlumniContent() {
           />
         )}
 
-        {activeTab === "evaluation" && (
+        {effectiveTab === "evaluation" && (
           <ProjectEvaluationTab trainees={trainees} isAdmin={isAdmin} />
         )}
 
-        {activeTab === "timeline" && (
+        {effectiveTab === "timeline" && (
           <CourseTimelineTab
             trainees={trainees}
             onOpenPassport={(idCard) => setPassportIdCard(idCard)}
           />
         )}
 
-        {isAdmin && activeTab === "claims" && (
+        {isAdmin && effectiveTab === "claims" && (
           <ClaimsReviewTab />
         )}
 
-        {activeTab === "future" && (
+        {effectiveTab === "future" && (
           <FutureCurriculumTab trainees={trainees} />
         )}
       </main>

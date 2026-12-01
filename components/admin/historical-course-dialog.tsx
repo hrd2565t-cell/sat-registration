@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useRef } from "react";
 import { THAI_PROVINCES, THAI_REGIONS, detectProvinceFromLocation } from "@/lib/provinces";
 import { type Course, balanceQuotasToCapacity, TARGET_GROUPS, type TargetGroupQuotas } from "@/lib/courses";
 import { addCourse, updateCourse, deleteCourse } from "@/lib/courses-store";
@@ -20,64 +20,71 @@ export function HistoricalCourseDialog({
   defaultFiscalYear = "2569",
   onSuccess,
 }: HistoricalCourseDialogProps) {
+  if (!isOpen) return null;
+  const dialogKey = `${courseToEdit?.id ?? "new"}-${defaultFiscalYear}`;
+  return (
+    <HistoricalCourseDialogContent
+      key={dialogKey}
+      onClose={onClose}
+      courseToEdit={courseToEdit}
+      defaultFiscalYear={defaultFiscalYear}
+      onSuccess={onSuccess}
+    />
+  );
+}
+
+function HistoricalCourseDialogContent({
+  onClose,
+  courseToEdit,
+  defaultFiscalYear = "2569",
+  onSuccess,
+}: Omit<HistoricalCourseDialogProps, "isOpen">) {
   const isEditing = Boolean(courseToEdit);
 
-  const [fiscalYear, setFiscalYear] = useState(defaultFiscalYear);
-  const [title, setTitle] = useState("");
-  const [shortTitle, setShortTitle] = useState("");
-  const [province, setProvince] = useState("กรุงเทพมหานคร");
-  const [location, setLocation] = useState("");
-  const [date, setDate] = useState("");
-  const [capacity, setCapacity] = useState("40");
-  const [historicalCompleted, setHistoricalCompleted] = useState("40");
-  const [historicalApplicants, setHistoricalApplicants] = useState("50");
-  const [budget, setBudget] = useState("");
-  const [quotas, setQuotas] = useState<TargetGroupQuotas>({
-    sat: 5,
-    nationalAssoc: 15,
-    provincialAssoc: 15,
-    nsdf: 0,
-    external: 5,
-  });
+  const [fiscalYear, setFiscalYear] = useState(
+    () => courseToEdit?.fiscalYear || defaultFiscalYear || "2569"
+  );
+  const [title, setTitle] = useState(() => courseToEdit?.title || "");
+  const [shortTitle] = useState(() => courseToEdit?.shortTitle || "");
+  const [province, setProvince] = useState(
+    () =>
+      courseToEdit?.province ||
+      (courseToEdit?.location ? detectProvinceFromLocation(courseToEdit.location) : "") ||
+      "กรุงเทพมหานคร"
+  );
+  const [location, setLocation] = useState(() => courseToEdit?.location || "");
+  const [date, setDate] = useState(() => courseToEdit?.date || "");
+  const [capacity, setCapacity] = useState(() =>
+    courseToEdit ? String(courseToEdit.capacity || 40) : "40"
+  );
+  const [historicalCompleted, setHistoricalCompleted] = useState(() =>
+    courseToEdit
+      ? String(courseToEdit.historicalCompleted ?? courseToEdit.capacity ?? 40)
+      : "40"
+  );
+  const [historicalApplicants, setHistoricalApplicants] = useState(() =>
+    courseToEdit
+      ? String(courseToEdit.historicalApplicants ?? courseToEdit.capacity ?? 50)
+      : "50"
+  );
+  const [budget, setBudget] = useState(() =>
+    courseToEdit?.budget !== undefined ? String(courseToEdit.budget) : ""
+  );
+  const [quotas, setQuotas] = useState<TargetGroupQuotas>(() =>
+    courseToEdit
+      ? courseToEdit.targetQuotas || balanceQuotasToCapacity(courseToEdit.capacity || 40)
+      : {
+          sat: 5,
+          nationalAssoc: 15,
+          provincialAssoc: 15,
+          nsdf: 0,
+          external: 5,
+        }
+  );
   const [showQuotasDetail, setShowQuotasDetail] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const isSavingRef = useRef(false);
-
-  useEffect(() => {
-    isSavingRef.current = false;
-    setIsSaving(false);
-    if (!isOpen) return;
-    if (courseToEdit) {
-      setFiscalYear(courseToEdit.fiscalYear || "2569");
-      setTitle(courseToEdit.title || "");
-      setShortTitle(courseToEdit.shortTitle || "");
-      setProvince(courseToEdit.province || detectProvinceFromLocation(courseToEdit.location || "") || "กรุงเทพมหานคร");
-      setLocation(courseToEdit.location || "");
-      setDate(courseToEdit.date || "");
-      setCapacity(String(courseToEdit.capacity || 40));
-      setHistoricalCompleted(String(courseToEdit.historicalCompleted ?? courseToEdit.capacity ?? 40));
-      setHistoricalApplicants(String(courseToEdit.historicalApplicants ?? courseToEdit.capacity ?? 50));
-      setBudget(courseToEdit.budget !== undefined ? String(courseToEdit.budget) : "");
-      setQuotas(courseToEdit.targetQuotas || balanceQuotasToCapacity(courseToEdit.capacity || 40));
-    } else {
-      setFiscalYear(defaultFiscalYear || "2569");
-      setTitle("");
-      setShortTitle("");
-      setProvince("กรุงเทพมหานคร");
-      setLocation("");
-      setDate("");
-      setCapacity("40");
-      setHistoricalCompleted("40");
-      setHistoricalApplicants("50");
-      setBudget("");
-      setQuotas({ sat: 5, nationalAssoc: 15, provincialAssoc: 15, nsdf: 0, external: 5 });
-    }
-    setErrorMessage("");
-    setShowQuotasDetail(false);
-  }, [isOpen, courseToEdit, defaultFiscalYear]);
-
-  if (!isOpen) return null;
 
   const handleDetectProvince = () => {
     if (!location.trim()) return;

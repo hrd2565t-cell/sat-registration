@@ -10,14 +10,9 @@ import {
   AFFILIATION_GROUPS,
   syncAllAlumniToCloud,
   refreshAlumniFromCloud,
-  getCloudSyncStatus,
   isCloudConfigured,
 } from "@/lib/alumni-store";
-import {
-  parseThaiFullName,
-  evaluateNameMatch,
-  standardizeAllTrainees,
-} from "@/lib/smart-name-engine";
+import { parseThaiFullName } from "@/lib/smart-name-engine";
 
 interface DataCleansingModalProps {
   trainees: HistoricalTrainee[];
@@ -133,21 +128,6 @@ export function DataCleansingModal({ trainees, onClose, onRefresh }: DataCleansi
       counts[g] = (counts[g] || 0) + 1;
     }
     return counts;
-  }, [trainees]);
-
-  // Audit: Check firstName & lastName separation completeness
-  const separateNameStats = useMemo(() => {
-    let completed = 0;
-    let missing = 0;
-    for (const t of trainees) {
-      if (t.firstName && t.lastName) {
-        completed++;
-      } else {
-        missing++;
-      }
-    }
-    const percent = trainees.length > 0 ? Math.round((completed / trainees.length) * 100) : 100;
-    return { completed, missing, percent };
   }, [trainees]);
 
   // Badge class helper

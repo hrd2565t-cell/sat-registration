@@ -1545,7 +1545,7 @@ export function CourseEditDialog({
                     <div className="min-w-0">
                       <p className="font-bold truncate text-[11.5px]">{pdfFile.name}</p>
                       <p className="text-[10px] text-emerald-700">
-                        พร้อมอัปโหลด ({(pdfFile.size / 1024).toFixed(1)} KB) · จะถูกบันทึกเมื่อกด "บันทึกการแก้ไข"
+                        พร้อมอัปโหลด ({(pdfFile.size / 1024).toFixed(1)} KB) · จะถูกบันทึกเมื่อกด &ldquo;บันทึกการแก้ไข&rdquo;
                       </p>
                     </div>
                   </div>

@@ -81,7 +81,7 @@ export function AddTraineeModal({ onClose, onSuccess, trainees }: AddTraineeModa
     if (candidate.affiliation) {
       setAffiliation(candidate.affiliation);
     }
-    if (candidate.affiliationGroup && AFFILIATION_GROUPS.includes(candidate.affiliationGroup as any)) {
+    if (candidate.affiliationGroup && (AFFILIATION_GROUPS as readonly string[]).includes(candidate.affiliationGroup)) {
       setAffiliationGroup(candidate.affiliationGroup);
     }
   };
