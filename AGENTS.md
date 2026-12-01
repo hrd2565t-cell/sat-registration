@@ -55,6 +55,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 ## 9. การแยกหลักสูตรปัจจุบันกับประวัติย้อนหลังและการซิงก์จังหวัด
 - กรอง `!c.isHistorical` เสมอในหน้าเปิดรับสมัคร, Timeline, `GlobalScheduleCard`, `/admin/courses`, กราฟ และตารางผู้สมัคร
 - ยึดปีงบประมาณ พ.ศ. ไทย (ต.ค.–ก.ย.), อ่านชื่อหลักสูตรล่าสุดแบบ Live จาก `useCourses()`, และเรียก `detectProvinceFromLocation()` เมื่อแก้ไข `location`
+- การส่งออก PDF หน้า Timeline (`timeline-share-button.tsx`) ต้องจบใน **1 หน้า A4 แนวนอน** (`margin: 6mm`, คอลัมน์ `28% + 16×4.5%`, `fitToOnePage()` เทียบ `194mm`) และแสดงครบทั้งแถบรับสมัคร (`#1869bc`), หมุดประกาศผล (`#c4080f`), แถบอบรม (`#16803c`), Legend 4 สี และชื่อหน่วยงานทางการ
 
 ## 10. ความปลอดภัยฝั่ง Server, PDPA คำร้อง และการป้องกันการส่งซ้ำ
 - **ห้ามเปิดเผยความลับ/PIN ในฝั่ง Client**: ห้ามมี PIN Hardcoded หรือ `NEXT_PUBLIC_ADMIN_PIN` ใน Client; ตรวจผ่าน `ADMIN_PIN`/`ADMIN_AUTH_SECRET`, `isPinMatch` (`timingSafeEqual`), ล็อก brute-force ต่อ IP (`429`) และคุกกี้ `HttpOnly` (`HMAC-SHA256`) รวมถึงห้าม `export` helper function จากไฟล์ `app/api/**/route.ts`
@@ -66,6 +67,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - **PDPA Cross-Course Autofill**: `/register` ให้กรอกเลขบัตร 13 หลักเป็นข้อ 1 ก่อนชื่อ; เมื่อพบประวัติเดิม (รองรับทั้งรูปแบบติดกันและมีขีดคั่น) ต้องยืนยันเลขท้ายเบอร์โทร 4 หลักผ่าน `POST /api/applications/lookup-profile` (ล็อก brute-force 5/10 นาที) ก่อนเติมข้อมูลและเสนอเฉพาะ `photo`/`idcard` ที่ไม่ติด `requestedDocKinds`, และต้องล้าง `reusedFromRef` + รีเซ็ตสถานะโหลดทันทีเมื่อเปลี่ยน/ลบเลขบัตร
 - ช่อง 3.1 สำหรับ `สมาคมกีฬาแห่งประเทศไทย` / `สมาคมกีฬาแห่งจังหวัด` ใช้ `AssociationAutocompleteInput` (93 สมาคมฯ / 77 จังหวัด) โดยยังพิมพ์เองได้
 - แบบ ส.ฬ. 8 (`saka`, `onlyTargetGroups`) ใช้เฉพาะหลักสูตรที่ 1 (`isExecutiveManagementCourse`) เฉพาะกลุ่ม `สมาคมกีฬาแห่งประเทศไทย` และ `สมาคมกีฬาแห่งจังหวัด` ตรวจตรงกันผ่าน `isDocumentApplicableForAffiliation` ทุกหน้า
+- **การแยกคำนำหน้าชื่อภาษาไทย (`splitPrefixAndName`)**: ต้องเรียงคำนำหน้าจากยาวไปสั้นเสมอ (`SORTED_KNOWN_PREFIXES`: `นางสาว` ก่อน `นาง`, `ว่าที่ ร.ต.หญิง` ก่อน `ว่าที่ ร.ต.`), คืน `matched` เพื่อนำยศอื่นเข้า `"อื่นๆ"` (ห้าม Default เป็น `"นาย"`), และตอนพิมพ์ใน `handleNameInput` ให้แยกเฉพาะเมื่อมีช่องว่าง
 
 ## 12. มาตรฐานชื่อสมาคม, รายงานผู้บริหาร และ PDPA หน้าสาธารณะ
 - คงชื่อ `"สมาคมเพาะกาย กกท."` และ `"สมาคมกีฬาคนพิการจังหวัด..."` ตามจริง ห้าม normalize เข้าฐาน 93 สมาคมกีฬาแห่งประเทศไทย / 77 สมาคมกีฬาแห่งจังหวัด
@@ -75,3 +77,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 ## 13. ผังขั้นตอนการดำเนินงานแยกส่วน (Isolated Admin Workflow & Private Attachments)
 - **Zero-Impact Separation**: โมดูล `/admin/workflow` (`app/admin/workflow/*`, `components/admin/workflow/*`, `lib/workflow*.ts`, `app/api/admin/workflow/*`) ต้อง **Read-only** ต่อตารางหลัก (`courses`, `applications`, `alumni`) ห้ามเขียนทับข้อมูลหลักสูตร/ผู้สมัคร และทุกการเพิ่มฟีเจอร์ใหม่ (เช่น `attachments`, `connections`) ต้องเป็นฟิลด์ Optional แบบ Backward-Compatible 100% เพื่อไม่ให้ข้อมูลปีงบประมาณที่แอดมินกรอกไว้หาย
 - **Private Encrypted Storage & File Cleanup**: เก็บผังงานเข้ารหัส `AES-256-GCM` ที่ `sat-documents/_private/operational-workflow.enc.json` และไฟล์แนบส่วนตัวที่ `_private/workflow-files/` (≤ 4 MB, รูปภาพผ่าน `compressImageFile(..., "document")`, เปิดดูผ่าน Admin API เท่านั้น) พร้อมรองรับลิงก์ Google Drive (0 KB), กรองด้วย `isSafeWorkflowStoragePath` / `isSafeWorkflowAttachmentUrl` และลบไฟล์ตกค้างทันทีเมื่อยกเลิก/ลบ/รีเซ็ต
+
+## 14. Footer หน้าแรกและการนับผู้เข้าชมเว็บไซต์ (Visitor Analytics)
+- **Footer หน้าแรก (`app/page.tsx`)**: ใช้รูปแบบจัดกึ่งกลางสะอาดเฉพาะชื่อหน่วยงาน, ที่อยู่/เบอร์ติดต่อ และป้ายสรุปผู้เข้าชม (ไม่วางแถบลิงก์ซ้ำกับเมนูด้านบน)
+- **Dual PDPA-Safe Analytics**: ติดตั้ง `<Analytics />` (`@vercel/analytics/next`) คู่ `<VisitorTracker />` ใน `app/layout.tsx`, แสดงยอดวันนี้/สะสมทั้งหมดทั้งใน Footer หน้าแรกและ `/admin`, เก็บข้อมูลแยกส่วนใน `sat-documents/_private/visitor-stats.json` (เวลาไทย `Asia/Bangkok`, เก็บย้อนหลัง 90 วัน), นับ 1 ครั้ง/อุปกรณ์/วัน (ข้าม `/admin/*` และ `/print/*`), กรองบอท/burst และไม่เก็บ IP หรือ PII
