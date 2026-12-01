@@ -106,7 +106,10 @@ export function parseApplicantAffiliation(rawAffiliation: string): {
   affiliation: string;
   sportsType: string;
 } {
-  const clean = (rawAffiliation || "").trim();
+  const clean = (rawAffiliation || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!clean) {
     return {
       affiliationGroup: "หน่วยงานภายนอก",
@@ -115,31 +118,54 @@ export function parseApplicantAffiliation(rawAffiliation: string): {
     };
   }
 
-  for (const group of CANONICAL_AFFILIATION_GROUPS) {
-    const prefix = `${group} (`;
-    if (clean.startsWith(prefix) && clean.endsWith(")")) {
-      const sub = clean.slice(prefix.length, -1).trim();
-      const resolvedOrg = sub || group;
-      return {
-        affiliationGroup: group,
-        affiliation: resolvedOrg,
-        sportsType: resolvedOrg,
-      };
+  let current = clean;
+  let detectedGroup: string | null = null;
+
+  for (let depth = 0; depth < 3; depth++) {
+    let matchedInLayer = false;
+    for (const group of CANONICAL_AFFILIATION_GROUPS) {
+      if (current === group) {
+        return {
+          affiliationGroup: detectedGroup || group,
+          affiliation: group,
+          sportsType: group,
+        };
+      }
+      const pattern = new RegExp(`^${group}\\s*\\(([\\s\\S]*)\\)$`);
+      const match = current.match(pattern);
+      if (match) {
+        if (!detectedGroup) {
+          detectedGroup = group;
+        }
+        const inner = match[1].trim();
+        if (!inner) {
+          return {
+            affiliationGroup: detectedGroup,
+            affiliation: detectedGroup,
+            sportsType: detectedGroup,
+          };
+        }
+        current = inner;
+        matchedInLayer = true;
+        break;
+      }
     }
-    if (clean === group) {
-      return {
-        affiliationGroup: group,
-        affiliation: group,
-        sportsType: group,
-      };
-    }
+    if (!matchedInLayer) break;
   }
 
-  const inferred = smartInferAffiliationGroup(clean);
+  if (detectedGroup) {
+    return {
+      affiliationGroup: detectedGroup,
+      affiliation: current,
+      sportsType: current,
+    };
+  }
+
+  const inferred = smartInferAffiliationGroup(current);
   return {
     affiliationGroup: inferred.group,
-    affiliation: clean,
-    sportsType: clean,
+    affiliation: current,
+    sportsType: current,
   };
 }
 

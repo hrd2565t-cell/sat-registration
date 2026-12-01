@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   type HistoricalTrainee,
   type DutyRecord,
@@ -64,6 +64,8 @@ export function PersonnelPassportModal({
   const [pinError, setPinError] = useState("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isClaimModalOpen, setIsClaimModalOpen] = useState(false);
+  const [deletingCertId, setDeletingCertId] = useState<string | null>(null);
+  const deletingCertIdRef = useRef<string | null>(null);
 
   const { primary, records, allDuties, isActive } = passport || {
     primary: undefined as unknown as HistoricalTrainee,
@@ -568,24 +570,40 @@ export function PersonnelPassportModal({
                       {isAdmin && onDeleteTrainee && (
                         <button
                           type="button"
+                          disabled={deletingCertId === cert.id}
                           onClick={async () => {
+                            if (deletingCertIdRef.current) return;
                             if (
-                              window.confirm(
+                              !window.confirm(
                                 `ต้องการลบประวัติวุฒิบัตรหลักสูตร "${cert.courseTitle}" (รุ่นปี ${cert.yearBE}) ของ ${primary?.name} ออกจากระบบใช่หรือไม่?\n\n* ข้อมูลจะถูกลบออกจากระบบทันที`
                               )
                             ) {
+                              return;
+                            }
+                            deletingCertIdRef.current = cert.id;
+                            setDeletingCertId(cert.id);
+                            try {
                               const ok = await onDeleteTrainee(cert.id);
                               if (ok === false) {
-                                window.alert("ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้ กรุณาตรวจสอบสิทธิ์ผู้ดูแลระบบหรือลองใหม่อีกครั้ง");
+                                window.alert(
+                                  "ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้ กรุณาตรวจสอบสิทธิ์ผู้ดูแลระบบหรือลองใหม่อีกครั้ง"
+                                );
+                                return;
+                              }
+                              if (records.length <= 1) {
+                                onClose();
                                 return;
                               }
                               setToastMessage(`ลบหลักสูตร "${cert.courseTitle}" เรียบร้อยแล้ว`);
+                            } finally {
+                              deletingCertIdRef.current = null;
+                              setDeletingCertId(null);
                             }
                           }}
-                          className="rounded-lg bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+                          className="rounded-lg bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           title="ลบวุฒิบัตรหลักสูตรนี้ (Admin)"
                         >
-                          🗑️ ลบ
+                          {deletingCertId === cert.id ? "⏳ กำลังลบ..." : "🗑️ ลบ"}
                         </button>
                       )}
                     </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import type { HistoricalTrainee, UniquePersonTrainee } from "@/lib/alumni-store";
 import {
   AFFILIATION_GROUPS,
@@ -62,6 +62,8 @@ export function AlumniDirectoryTab({
   // Data Cleansing Modal State
   const [showCleansingModal, setShowCleansingModal] = useState<boolean>(false);
   const [deleteTargetPerson, setDeleteTargetPerson] = useState<UniquePersonTrainee | null>(null);
+  const [deletingRecordId, setDeletingRecordId] = useState<string | null>(null);
+  const deletingRecordIdRef = useRef<string | null>(null);
 
   // Admin PIN Unlock Dialog State
   const [showPinPrompt, setShowPinPrompt] = useState<boolean>(false);
@@ -975,12 +977,12 @@ export function AlumniDirectoryTab({
 
                         {/* Actions */}
                         <td className="py-3 px-3.5 text-center">
-                          <div className="flex items-center justify-center gap-1.5">
+                          <div className="flex flex-wrap items-center justify-center gap-1.5">
                             {onOpenDigitalPass && (
                               <button
                                 type="button"
                                 onClick={() => onOpenDigitalPass(p.personnelId)}
-                                className="rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
+                                className="whitespace-nowrap rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
                                 title="เปิดบัตรประจำตัวบุคลากรกีฬาดิจิทัล"
                               >
                                 📱 บัตรดิจิทัล
@@ -989,7 +991,7 @@ export function AlumniDirectoryTab({
                             <button
                               type="button"
                               onClick={() => onOpenPassport(p.personnelId)}
-                              className="rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[#16265E] hover:bg-blue-100 transition-colors cursor-pointer"
+                              className="whitespace-nowrap rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[#16265E] hover:bg-blue-100 transition-colors cursor-pointer"
                               title="ดูพาสปอร์ตประวัติบุคลากร"
                             >
                               🪪 พาสปอร์ต
@@ -998,7 +1000,7 @@ export function AlumniDirectoryTab({
                               <button
                                 type="button"
                                 onClick={() => onOpenDutyRecord(p.records[0])}
-                                className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer"
+                                className="whitespace-nowrap rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer"
                                 title="บันทึกการปฏิบัติหน้าที่ (Admin)"
                               >
                                 + บันทึกงาน
@@ -1008,7 +1010,7 @@ export function AlumniDirectoryTab({
                               <button
                                 type="button"
                                 onClick={() => setDeleteTargetPerson(p)}
-                                className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+                                className="whitespace-nowrap rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
                                 title="ลบบุคคลนี้หรือเลือกหลักสูตรที่จะลบออกจากทำเนียบ (Admin)"
                               >
                                 🗑️ ลบ
@@ -1316,12 +1318,12 @@ export function AlumniDirectoryTab({
                           )}
                         </td>
                         <td className="py-3 px-3.5 text-center">
-                          <div className="flex items-center justify-center gap-1.5">
+                          <div className="flex flex-wrap items-center justify-center gap-1.5">
                             {onOpenDigitalPass && (
                               <button
                                 type="button"
                                 onClick={() => onOpenDigitalPass(identifier)}
-                                className="rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
+                                className="whitespace-nowrap rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
                                 title="เปิดบัตรประจำตัวบุคลากรกีฬาดิจิทัล"
                               >
                                 📱 บัตรดิจิทัล
@@ -1330,7 +1332,7 @@ export function AlumniDirectoryTab({
                             <button
                               type="button"
                               onClick={() => onOpenPassport(identifier)}
-                              className="rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[#16265E] hover:bg-blue-100 transition-colors cursor-pointer"
+                              className="whitespace-nowrap rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-[#16265E] hover:bg-blue-100 transition-colors cursor-pointer"
                               title="ดูพาสปอร์ตประวัติบุคลากร"
                             >
                               🪪 พาสปอร์ต
@@ -1339,7 +1341,7 @@ export function AlumniDirectoryTab({
                               <button
                                 type="button"
                                 onClick={() => onOpenDutyRecord(t)}
-                                className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer"
+                                className="whitespace-nowrap rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer"
                                 title="บันทึกการปฏิบัติหน้าที่ (Admin)"
                               >
                                 + บันทึกงาน
@@ -1348,7 +1350,9 @@ export function AlumniDirectoryTab({
                             {isAdmin && (onDeleteTrainees || onDeleteTrainee) && (
                               <button
                                 type="button"
+                                disabled={deletingRecordId === t.id}
                                 onClick={async () => {
+                                  if (deletingRecordIdRef.current) return;
                                   if (
                                     !window.confirm(
                                       `ต้องการลบรายการของ "${t.name}" หลักสูตร "${t.courseTitle}" (รหัส ${t.id}) ออกจากระบบใช่หรือไม่?\n\n* ข้อมูลจะถูกลบออกจากฐานข้อมูล Cloud ทันที`
@@ -1356,30 +1360,37 @@ export function AlumniDirectoryTab({
                                   ) {
                                     return;
                                   }
-                                  if (onDeleteTrainees) {
-                                    const res = await onDeleteTrainees([t.id]);
-                                    if (!res.ok) {
-                                      window.alert(
-                                        res.error || "ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้"
-                                      );
-                                      return;
+                                  deletingRecordIdRef.current = t.id;
+                                  setDeletingRecordId(t.id);
+                                  try {
+                                    if (onDeleteTrainees) {
+                                      const res = await onDeleteTrainees([t.id]);
+                                      if (!res.ok) {
+                                        window.alert(
+                                          res.error || "ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้"
+                                        );
+                                        return;
+                                      }
+                                    } else if (onDeleteTrainee) {
+                                      const ok = await onDeleteTrainee(t.id);
+                                      if (ok === false) {
+                                        window.alert(
+                                          "ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้"
+                                        );
+                                        return;
+                                      }
                                     }
-                                  } else if (onDeleteTrainee) {
-                                    const ok = await onDeleteTrainee(t.id);
-                                    if (ok === false) {
-                                      window.alert(
-                                        "ไม่สามารถลบข้อมูลบนฐานข้อมูล Cloud ได้"
-                                      );
-                                      return;
-                                    }
+                                    setToastMessage(`ลบรายการของ "${t.name}" (${t.courseTitle}) เรียบร้อยแล้ว`);
+                                    setTimeout(() => setToastMessage(null), 5000);
+                                  } finally {
+                                    deletingRecordIdRef.current = null;
+                                    setDeletingRecordId(null);
                                   }
-                                  setToastMessage(`ลบรายการของ "${t.name}" (${t.courseTitle}) เรียบร้อยแล้ว`);
-                                  setTimeout(() => setToastMessage(null), 5000);
                                 }}
-                                className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
+                                className="whitespace-nowrap rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                 title="ลบรายการวุฒิบัตรนี้ (Admin)"
                               >
-                                🗑️ ลบ
+                                {deletingRecordId === t.id ? "⏳ กำลังลบ..." : "🗑️ ลบ"}
                               </button>
                             )}
                           </div>
