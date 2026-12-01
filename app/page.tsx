@@ -491,45 +491,13 @@ function HomeContent() {
 
       {/* ================= FOOTER ================= */}
       <footer className="mt-12 border-t border-gray-200 bg-white/80 backdrop-blur-xs py-6 text-xs text-gray-500">
-        <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-4">
-          <div className="text-center md:text-left">
-            <p className="font-bold text-gray-800">
-              กองพัฒนาบุคลากรกีฬา ฝ่ายพัฒนากีฬาเป็นเลิศ · การกีฬาแห่งประเทศไทย (กกท.)
-            </p>
-            <p className="text-[11px] text-gray-400 mt-0.5">
-              286 ถนนรามคำแหง แขวงหัวหมาก เขตบางกะปิ กรุงเทพฯ 10240 • โทรศัพท์ 02-186-7111 ต่อ 8151
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-4 text-gray-600">
-            <Link href="/courses" className="hover:text-[#16265E] transition-colors">
-              หลักสูตรอบรม
-            </Link>
-            <span>·</span>
-            <Link href="/timeline" className="hover:text-[#16265E] transition-colors">
-              แผนกำหนดการ (Timeline)
-            </Link>
-            <span>·</span>
-            <Link href="/status" className="hover:text-[#16265E] transition-colors">
-              ตรวจสอบสถานะ
-            </Link>
-            <span>·</span>
-            <Link href="/alumni" className="hover:text-[#16265E] transition-colors">
-              ทำเนียบบุคลากร
-            </Link>
-            <span>·</span>
-            <Link href="/survey" className="hover:text-[#16265E] transition-colors">
-              โหวตหลักสูตรอนาคต
-            </Link>
-            <span>·</span>
-            <Link href="/verify" className="hover:text-[#16265E] transition-colors">
-              สแกนหน้างาน
-            </Link>
-            <span>·</span>
-            <Link href="/admin" className="font-semibold text-[#16265E] hover:underline">
-              🔐 สำหรับเจ้าหน้าที่ (Admin)
-            </Link>
-          </div>
+        <div className="mx-auto max-w-[1360px] px-4 sm:px-6 lg:px-8 text-center">
+          <p className="font-bold text-gray-800">
+            กองพัฒนาบุคลากรกีฬา ฝ่ายพัฒนากีฬาเป็นเลิศ การกีฬาแห่งประเทศไทย (กกท.)
+          </p>
+          <p className="text-[11px] text-gray-400 mt-1">
+            286 ถนนรามคำแหง แขวงหัวหมาก เขตบางกะปิ กรุงเทพฯ 10240 • โทรศัพท์ 02-186-7111 ต่อ 8151
+          </p>
         </div>
       </footer>
     </div>
