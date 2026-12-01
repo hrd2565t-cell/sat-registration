@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { AdminShell } from "@/components/layout/admin-shell";
 import { ApplicantsChart } from "@/components/admin/applicants-chart";
 import { ApplicantsTable } from "@/components/admin/applicants-table";
@@ -11,11 +11,26 @@ import { StatCard } from "@/components/ui/stat-card";
 import { adminUser } from "@/lib/admin-data";
 import { useApplications } from "@/lib/applications-store";
 import { useCourses } from "@/lib/courses-store";
+import { refreshVisitorStats, useVisitorStats } from "@/lib/visitors-store";
 
 export default function AdminDashboardPage() {
   const { applications } = useApplications();
   const { courses } = useCourses();
+  const visitorStats = useVisitorStats();
   const [activeTab, setActiveTab] = useState<"overview" | "budget" | "map">("overview");
+  const [refreshingVisitors, setRefreshingVisitors] = useState(false);
+
+  useEffect(() => {
+    void refreshVisitorStats();
+  }, []);
+
+  const handleRefreshVisitors = () => {
+    if (refreshingVisitors) return;
+    setRefreshingVisitors(true);
+    void refreshVisitorStats().finally(() => {
+      setRefreshingVisitors(false);
+    });
+  };
 
   const activeCourses = useMemo(() => courses.filter((c) => !c.isHistorical), [courses]);
 
@@ -90,6 +105,47 @@ export default function AdminDashboardPage() {
               tone={stat.tone}
             />
           ))}
+        </div>
+
+        {/* Web Traffic Strip (Today / Cumulative) */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#e3e6ea] bg-white px-4 py-3 shadow-2xs">
+          <div className="min-w-0">
+            <p className="text-xs sm:text-sm font-bold text-[#16265E] flex items-center gap-1.5">
+              <span>👁️</span>
+              <span>สถิติผู้เข้าชมเว็บไซต์ (Web Traffic)</span>
+            </p>
+            <p className="text-[11px] text-gray-500 mt-0.5">
+              นับ 1 ครั้งต่ออุปกรณ์/วัน (ตามเวลาประเทศไทย · ไม่เก็บข้อมูลส่วนบุคคลตาม PDPA)
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs">
+              <span className="text-blue-900 font-medium">เข้าชมวันนี้: </span>
+              <strong className="font-extrabold text-[#16265E]">
+                {visitorStats.loaded
+                  ? `${visitorStats.todayVisits.toLocaleString("th-TH")} ครั้ง`
+                  : "..."}
+              </strong>
+            </div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs">
+              <span className="text-emerald-900 font-medium">สะสมทั้งหมด: </span>
+              <strong className="font-extrabold text-emerald-800">
+                {visitorStats.loaded
+                  ? `${visitorStats.totalVisits.toLocaleString("th-TH")} ครั้ง`
+                  : "..."}
+              </strong>
+            </div>
+            <button
+              type="button"
+              onClick={handleRefreshVisitors}
+              disabled={refreshingVisitors}
+              className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
+            >
+              <span>🔄</span>
+              <span>{refreshingVisitors ? "กำลังอัปเดต..." : "รีเฟรชยอด"}</span>
+            </button>
+          </div>
         </div>
 
         {/* Dashboard Navigation Tabs */}

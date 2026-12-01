@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Geist_Mono } from "next/font/google";
 import { Kanit } from "next/font/google";
+import { Analytics } from "@vercel/analytics/next";
+import { VisitorTracker } from "@/components/analytics/visitor-tracker";
 import "./globals.css";
 
 const geistMono = Geist_Mono({
@@ -40,7 +42,11 @@ export default function RootLayout({
 }: { children: React.ReactNode }) {
   return (
     <html lang="th" className={`${kanit.variable} ${geistMono.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        {children}
+        <VisitorTracker />
+        <Analytics />
+      </body>
     </html>
   );
 }

@@ -11,6 +11,7 @@ import {
   type TraineeSearchResult,
 } from "@/lib/alumni-store";
 import { useCourses } from "@/lib/courses-store";
+import { useVisitorStats } from "@/lib/visitors-store";
 import { useIsAdmin } from "@/lib/admin-auth";
 import { PersonnelPassportModal } from "@/components/alumni/personnel-passport-modal";
 import { DigitalPassModal } from "@/components/alumni/digital-pass-modal";
@@ -29,6 +30,7 @@ function HomeContent() {
   const isAdmin = useIsAdmin();
   const { trainees, addDutyRecord, verifyDutyRecord, deleteTrainee } = useAlumniStore();
   const { courses } = useCourses();
+  const visitorStats = useVisitorStats();
 
   // Search state inside the Alumni card
   const [searchQuery, setSearchQuery] = useState("");
@@ -498,6 +500,26 @@ function HomeContent() {
           <p className="text-[11px] text-gray-400 mt-1">
             286 ถนนรามคำแหง แขวงหัวหมาก เขตบางกะปิ กรุงเทพฯ 10240 • โทรศัพท์ 02-186-7111 ต่อ 8151
           </p>
+          {visitorStats.loaded && (
+            <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1 text-[11px] text-slate-600">
+              <span className="inline-flex items-center gap-1">
+                <span>👁️</span>
+                <span>ผู้เข้าชมวันนี้:</span>
+                <strong className="font-bold text-[#16265E]">
+                  {visitorStats.todayVisits.toLocaleString("th-TH")}
+                </strong>
+                <span>ครั้ง</span>
+              </span>
+              <span className="text-slate-300">•</span>
+              <span className="inline-flex items-center gap-1">
+                <span>สะสมทั้งหมด:</span>
+                <strong className="font-bold text-[#16265E]">
+                  {visitorStats.totalVisits.toLocaleString("th-TH")}
+                </strong>
+                <span>ครั้ง</span>
+              </span>
+            </div>
+          )}
         </div>
       </footer>
     </div>
