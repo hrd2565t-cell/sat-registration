@@ -11,7 +11,7 @@ import {
   updateCourseCategory,
   saveCourseTarget,
   onStoreChange,
-  PAST_YEARS_BE,
+  getAvailableAlumniYears,
   KNOWLEDGE_DIMENSIONS,
 } from "@/lib/alumni-store";
 import { loginAdmin } from "@/lib/admin-auth";
@@ -223,9 +223,12 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
     }
   };
 
+  const availableYears = useMemo(() => getAvailableAlumniYears(trainees), [trainees]);
+  const latestYearBE = availableYears[0] || 2569;
+
   const yearStatsMap = useMemo(() => {
     const map = new Map<number, { courseCount: number; traineeCount: number }>();
-    for (const y of PAST_YEARS_BE) {
+    for (const y of availableYears) {
       const list = trainees.filter((t) => t.yearBE === y);
       const uniqueCourses = new Set(list.map((t) => t.courseTitle));
       map.set(y, {
@@ -234,7 +237,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
       });
     }
     return map;
-  }, [trainees]);
+  }, [trainees, availableYears]);
 
   const matrixData = useMemo(() => {
     if (targetRevision < 0) return [];
@@ -803,7 +806,8 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
 
         <div className="overflow-x-auto pb-2">
           <div className="flex items-end gap-2.5 min-w-[760px] pt-4 h-48 px-2">
-            {PAST_YEARS_BE.slice()
+            {availableYears
+              .slice()
               .reverse()
               .map((year) => {
                 const traineeCount = stats.traineesByYear[year] || 0;
@@ -887,8 +891,8 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                   onChange={(e) => setMatrixYearFilter(e.target.value)}
                   className="rounded-lg border border-gray-300 bg-white p-1.5 text-xs text-gray-700 focus:border-[#16265E] focus:outline-hidden"
                 >
-                  <option value="all">ทุกปี พ.ศ. (2547 - 2569 • 17 หลักสูตร)</option>
-                  {PAST_YEARS_BE.map((y) => {
+                  <option value="all">ทุกปี พ.ศ. (2547 - {latestYearBE})</option>
+                  {availableYears.map((y) => {
                     const stat = yearStatsMap.get(y);
                     const info = stat && stat.traineeCount > 0
                       ? ` (${stat.courseCount} หลักสูตร • ${stat.traineeCount} คน)`

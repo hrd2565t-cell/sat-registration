@@ -5,7 +5,7 @@ import type { HistoricalTrainee } from "@/lib/alumni-store";
 import {
   computeCourseTimelineData,
   type CourseTimelineItem,
-  PAST_YEARS_BE,
+  getAvailableAlumniYears,
   AFFILIATION_GROUPS,
 } from "@/lib/alumni-store";
 import { CourseTimelinePrintModal } from "./course-timeline-print-modal";
@@ -25,8 +25,8 @@ export function CourseTimelineTab({ trainees, onOpenPassport }: CourseTimelineTa
   const [rosterSearch, setRosterSearch] = useState<string>("");
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
 
-  // Chronological years (2547 to 2569)
-  const yearsAsc = useMemo(() => [...PAST_YEARS_BE].reverse(), []);
+  // Chronological years (2547 to latest)
+  const yearsAsc = useMemo(() => [...getAvailableAlumniYears(trainees)].reverse(), [trainees]);
 
   const filteredCourses = useMemo(() => {
     return timelineData.filter((item) => {

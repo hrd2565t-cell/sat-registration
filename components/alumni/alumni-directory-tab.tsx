@@ -4,8 +4,8 @@ import { useState, useMemo } from "react";
 import type { HistoricalTrainee } from "@/lib/alumni-store";
 import {
   AFFILIATION_GROUPS,
-  PAST_YEARS_BE,
   STANDARD_COURSES,
+  getAvailableAlumniYears,
   groupTraineesByPerson,
   updatePersonAffiliation,
   isCloudConfigured,
@@ -125,10 +125,13 @@ export function AlumniDirectoryTab({
   // Group into clean unique personnel (deduplicated profiles)
   const uniquePersons = useMemo(() => groupTraineesByPerson(trainees), [trainees]);
 
+  const availableYears = useMemo(() => getAvailableAlumniYears(trainees), [trainees]);
+  const latestYearBE = availableYears[0] || 2569;
+
   // Statistics per year BE (course count and trainee count)
   const yearStatsMap = useMemo(() => {
     const map = new Map<number, { courseCount: number; traineeCount: number }>();
-    for (const y of PAST_YEARS_BE) {
+    for (const y of availableYears) {
       const list = trainees.filter((t) => t.yearBE === y);
       const uniqueCourses = new Set(list.map((t) => t.courseTitle));
       map.set(y, {
@@ -137,7 +140,7 @@ export function AlumniDirectoryTab({
       });
     }
     return map;
-  }, [trainees]);
+  }, [trainees, availableYears]);
 
   // Dynamic courses list based on selectedYear (Cascading Course Filter)
   const availableCourses = useMemo(() => {
@@ -590,8 +593,8 @@ export function AlumniDirectoryTab({
                 onChange={(e) => handleYearChange(e.target.value)}
                 className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-gray-700 focus:border-[#16265E] focus:outline-hidden"
               >
-                <option value="all">ทุกปี พ.ศ. (2547 - 2569 • 17 หลักสูตร)</option>
-                {PAST_YEARS_BE.map((y) => {
+                <option value="all">ทุกปี พ.ศ. (2547 - {latestYearBE})</option>
+                {availableYears.map((y) => {
                   const stat = yearStatsMap.get(y);
                   const info = stat && stat.traineeCount > 0
                     ? ` (${stat.courseCount} หลักสูตร • ${stat.traineeCount} คน)`

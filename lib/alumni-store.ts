@@ -178,6 +178,21 @@ export const PAST_YEARS_BE = [
   2549, 2548, 2547,
 ] as const;
 
+export function getAvailableAlumniYears(trainees: HistoricalTrainee[]): number[] {
+  const yearSet = new Set<number>(PAST_YEARS_BE);
+  for (const t of trainees) {
+    if (
+      typeof t.yearBE === "number" &&
+      Number.isInteger(t.yearBE) &&
+      t.yearBE >= 2540 &&
+      t.yearBE <= 2650
+    ) {
+      yearSet.add(t.yearBE);
+    }
+  }
+  return Array.from(yearSet).sort((a, b) => b - a);
+}
+
 export const STANDARD_COURSES = [
   "Bnc",
   "ICSC",
@@ -666,6 +681,26 @@ export function importTrainees(incoming: Omit<HistoricalTrainee, "id" | "created
   }
   emit();
   return newItems.length;
+}
+
+export function mergeTransferredTrainees(inserted: HistoricalTrainee[]): void {
+  if (!inserted || inserted.length === 0) return;
+
+  const insertedById = new Map<string, HistoricalTrainee>();
+  for (const item of inserted) {
+    insertedById.set(item.id, item);
+  }
+
+  const updatedExisting = state.trainees.map((t) => insertedById.get(t.id) ?? t);
+  const existingIds = new Set(state.trainees.map((t) => t.id));
+  const brandNew = inserted.filter((item) => !existingIds.has(item.id));
+
+  state = {
+    trainees: [...brandNew, ...updatedExisting],
+    revision: state.revision + 1,
+  };
+  saveToLocalStorage(state.trainees);
+  emit();
 }
 
 export function updateCourseCategory(courseTitle: string, newCategory: string): number {

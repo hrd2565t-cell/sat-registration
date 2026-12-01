@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { CourseEditDialog } from "@/components/admin/course-edit-dialog";
 import { GlobalScheduleCard } from "@/components/admin/global-schedule-card";
 import { HistoricalCourseDialog } from "@/components/admin/historical-course-dialog";
+import { TransferToAlumniModal } from "@/components/admin/transfer-to-alumni-modal";
 import { PdfPreviewModal } from "@/components/ui/pdf-preview-modal";
 import {
   DEFAULT_EXPENSES_POLICY,
@@ -145,6 +146,7 @@ export function CoursesAdmin() {
   const [catalogFilter, setCatalogFilter] = useState<"all" | "active" | "historical">("active");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const [transferCourseId, setTransferCourseId] = useState<number | null>(null);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [notice, setNotice] = useState("");
   const [previewPdf, setPreviewPdf] = useState<{
@@ -774,6 +776,16 @@ export function CoursesAdmin() {
                       >
                         ดูผู้สมัคร
                       </Link>
+                      {approved > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setTransferCourseId(course.id)}
+                          className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-[5px] bg-[#0f766e] px-2 text-[10.5px] font-semibold text-white transition-colors hover:bg-[#115e59] cursor-pointer"
+                          title="โอนผู้ผ่านคัดเลือกเข้าทำเนียบบุคลากร (/alumni)"
+                        >
+                          <span>🎓 โอนเข้าทำเนียบ</span>
+                        </button>
+                      )}
                       <Link
                         href={`/?course=${course.id}`}
                         className="inline-flex h-8 flex-1 items-center justify-center rounded-[5px] border border-[#d1d5db] bg-white text-[10.5px] font-medium text-[#374151] transition-colors hover:bg-[#f8fafc]"
@@ -830,6 +842,19 @@ export function CoursesAdmin() {
           subtitle="การกีฬาแห่งประเทศไทย (กกท.) · กองพัฒนาบุคลากรกีฬา ฝ่ายพัฒนากีฬาเป็นเลิศ"
         />
       )}
+
+      <TransferToAlumniModal
+        isOpen={transferCourseId !== null}
+        onClose={() => setTransferCourseId(null)}
+        courses={courses}
+        applications={applications}
+        initialCourseId={transferCourseId ?? undefined}
+        onTransferred={(res) => {
+          showNotice(
+            `โอนรายชื่อหลักสูตร "${res.courseTitle}" (${res.yearBE}) เข้าทำเนียบ /alumni สำเร็จ ${res.transferredCount} คน`
+          );
+        }}
+      />
     </div>
   );
 }

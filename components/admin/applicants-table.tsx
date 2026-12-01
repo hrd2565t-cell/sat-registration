@@ -17,6 +17,7 @@ import { AiVerdictBadge } from "@/components/admin/ai-verdict-badge";
 import { ReviewDecisionDialog } from "@/components/admin/review-decision-dialog";
 import { DeleteApplicantDialog } from "@/components/admin/delete-applicant-dialog";
 import { ApplicantExecutiveReportModal } from "@/components/admin/applicant-executive-report-modal";
+import { TransferToAlumniModal } from "@/components/admin/transfer-to-alumni-modal";
 import { StatusBadge } from "@/components/admin/status-badge";
 import { Pagination } from "@/components/ui/pagination";
 import { SearchInput } from "@/components/ui/search-input";
@@ -165,6 +166,17 @@ export function ApplicantsTable({
     name: string;
   } | null>(null);
   const [showExecutiveReportModal, setShowExecutiveReportModal] = useState(false);
+  const [showTransferModal, setShowTransferModal] = useState(false);
+
+  const approvedCountForToolbar = useMemo(
+    () =>
+      applications.filter(
+        (app) =>
+          app.status === "approved" &&
+          (courseFilter === "" || app.courseId === Number(courseFilter))
+      ).length,
+    [applications, courseFilter]
+  );
 
   const courseOptions = useMemo(
     () => [
@@ -410,6 +422,19 @@ export function ApplicantsTable({
                   <rect x="6" y="14" width="12" height="8" />
                 </svg>
                 <span>พิมพ์รายงาน (PDF)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTransferModal(true)}
+                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[5px] bg-[#0f766e] px-3 text-[12px] font-semibold text-white shadow-xs transition hover:bg-[#115e59] active:scale-[0.98] sm:h-[30px] sm:text-[11px] cursor-pointer"
+                title="โอนรายชื่อผู้ผ่านการคัดเลือก (ตัวจริง) เข้าฐานทำเนียบบุคลากร (/alumni) ในคลิกเดียว"
+              >
+                <span>🎓 โอนเข้าทำเนียบ (/alumni)</span>
+                {approvedCountForToolbar > 0 && (
+                  <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-bold">
+                    {approvedCountForToolbar}
+                  </span>
+                )}
               </button>
             </div>
           )}
@@ -753,6 +778,19 @@ export function ApplicantsTable({
           statusFilter={statusFilter}
         />
       )}
+
+      <TransferToAlumniModal
+        isOpen={showTransferModal}
+        onClose={() => setShowTransferModal(false)}
+        courses={courses}
+        applications={applications}
+        initialCourseId={courseFilter ? Number(courseFilter) : undefined}
+        onTransferred={(res) => {
+          setNotice(
+            `โอนรายชื่อหลักสูตร "${res.courseTitle}" (${res.yearBE}) เข้าทำเนียบ /alumni สำเร็จ ${res.transferredCount} คน (ใหม่ ${res.newPersonCount} · ศิษย์เก่า ${res.returningPersonCount})`
+          );
+        }}
+      />
     </section>
   );
 }

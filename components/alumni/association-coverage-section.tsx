@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
-import { PAST_YEARS_BE, type HistoricalTrainee } from "@/lib/alumni-store";
+import { getAvailableAlumniYears, type HistoricalTrainee } from "@/lib/alumni-store";
 import {
   useNationalAssociationsStore,
   type NationalAssociationMasterItem,
@@ -355,8 +355,10 @@ export function AssociationCoverageSection({
               }}
               className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-800 focus:border-[#16265E] focus:outline-hidden"
             >
-              <option value="all">ทุกปี พ.ศ. (2547 – 2569)</option>
-              {PAST_YEARS_BE.map((yr) => (
+              <option value="all">
+                ทุกปี พ.ศ. (2547 – {getAvailableAlumniYears(trainees)[0] || 2569})
+              </option>
+              {getAvailableAlumniYears(trainees).map((yr) => (
                 <option key={yr} value={yr}>
                   พ.ศ. {yr}
                 </option>
