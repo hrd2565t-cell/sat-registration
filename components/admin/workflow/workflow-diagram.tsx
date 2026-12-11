@@ -4,13 +4,18 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   PNG_EXPORT_PRESET_OPTIONS,
+  WORKFLOW_EXPORT_FONT_FAMILY,
   buildFlowchartPngFilename,
   buildMultiPagePngFilename,
   computePngExportFrame,
   describeExportPageScope,
   filterStepsForExportPage,
+  loadEmbeddedKanitFontCss,
   resolveExpandedIdsForExportPage,
   resolveExportDiagramOrientation,
+  truncateThaiText,
+  visualThaiLength,
+  wrapThaiTextLines,
   type ExportPageConfig,
   type PngExportPreset,
 } from "@/lib/workflow-export";
@@ -612,29 +617,6 @@ function escapeXml(str: string): string {
     .replace(/'/g, "&apos;");
 }
 
-function wrapTextLines(text: string, maxChars: number, maxLines: number): string[] {
-  const clean = text.trim();
-  if (!clean) return [];
-  const lines: string[] = [];
-  let remaining = clean;
-  while (remaining.length > 0 && lines.length < maxLines) {
-    if (remaining.length <= maxChars || lines.length === maxLines - 1) {
-      lines.push(
-        remaining.length > maxChars
-          ? `${remaining.slice(0, maxChars - 1)}…`
-          : remaining
-      );
-      break;
-    }
-    const slice = remaining.slice(0, maxChars);
-    const spaceIdx = slice.lastIndexOf(" ");
-    const cutAt = spaceIdx > maxChars * 0.5 ? spaceIdx : maxChars;
-    lines.push(remaining.slice(0, cutAt).trim());
-    remaining = remaining.slice(cutAt).trim();
-  }
-  return lines;
-}
-
 function buildExportSvgString(
   layout: DiagramLayout,
   fiscalYearBE: string,
@@ -646,6 +628,7 @@ function buildExportSvgString(
     pageNumber?: number;
     totalPages?: number;
     svgIdPrefix?: string;
+    embeddedFontCss?: string;
   }
 ): { svg: string; canvasWidth: number; canvasHeight: number } {
   const frame = computePngExportFrame(layout.width, layout.height, preset);
@@ -653,9 +636,10 @@ function buildExportSvgString(
   const parts: string[] = [];
 
   parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.canvasWidth}" height="${frame.canvasHeight}" viewBox="0 0 ${frame.svgWidth} ${frame.svgHeight}" font-family="'Noto Sans Thai','Sarabun','Segoe UI',sans-serif">`
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.canvasWidth}" height="${frame.canvasHeight}" viewBox="0 0 ${frame.svgWidth} ${frame.svgHeight}" font-family="${WORKFLOW_EXPORT_FONT_FAMILY}">`
   );
   parts.push(`<defs>
+    ${meta?.embeddedFontCss ? `<style type="text/css"><![CDATA[${meta.embeddedFontCss}]]></style>` : ""}
     <marker id="${idPrefix}arrow-completed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
     <marker id="${idPrefix}arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2386D3"/></marker>
     <marker id="${idPrefix}arrow-blocked" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/></marker>
@@ -674,10 +658,7 @@ function buildExportSvgString(
     const rawSubtitle = meta?.scopeLabel
       ? `แผนผังขั้นตอนการดำเนินงาน พ.ศ. ${fiscalYearBE} · ${meta.scopeLabel}`
       : `แผนผังขั้นตอนการดำเนินงานโครงการ (Operational Flowchart) ประจำปีงบประมาณ พ.ศ. ${fiscalYearBE}`;
-    const subtitle =
-      rawSubtitle.length > 94
-        ? `${rawSubtitle.slice(0, 93)}…`
-        : rawSubtitle;
+    const subtitle = truncateThaiText(rawSubtitle, 92);
     const hasPageNum = Boolean(meta?.pageNumber && meta?.totalPages);
     const pillW = hasPageNum ? 142 : 96;
     const pillX = frame.svgWidth - frame.marginX - pillW - 22;
@@ -730,11 +711,11 @@ function buildExportSvgString(
   // Phase swimlanes
   for (const p of layout.phases) {
     const accent = PHASE_ACCENT_HEX[p.meta.id];
-    const headerMaxChars = Math.max(14, Math.floor((p.w - 104) / 7.5));
+    const headerMaxVisual = Math.max(16, Math.floor((p.w - 102) / 6.8));
     const headerFull = `${p.meta.title} (${p.completedCount}/${p.totalCount})`;
     const headerDisplay =
-      headerFull.length > headerMaxChars
-        ? `${p.meta.title.slice(0, Math.max(8, headerMaxChars - 7))}… (${p.completedCount}/${p.totalCount})`
+      visualThaiLength(headerFull) > headerMaxVisual
+        ? `${truncateThaiText(p.meta.title, Math.max(10, headerMaxVisual - 6))} (${p.completedCount}/${p.totalCount})`
         : headerFull;
     parts.push(
       `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="${accent.bg}" stroke="${accent.border}" stroke-width="1.5"/>`
@@ -760,11 +741,8 @@ function buildExportSvgString(
           ? ` · ${dur.rollupSummaryText}`
           : "";
       const durFull = `📅 ${dur.primaryText}${dur.durationText ? ` (${dur.durationText})` : ""}${dur.statusBadge ? ` · ${dur.statusBadge}` : ""}${rollupNote}`;
-      const durMaxChars = Math.max(20, Math.floor((p.w - 28) / 5.8));
-      const durDisplay =
-        durFull.length > durMaxChars
-          ? `${durFull.slice(0, durMaxChars - 1)}…`
-          : durFull;
+      const durMaxVisual = Math.max(22, Math.floor((p.w - 28) / 5.4));
+      const durDisplay = truncateThaiText(durFull, durMaxVisual);
       const durColor =
         dur.tone === "completed"
           ? "#047857"
@@ -840,7 +818,11 @@ function buildExportSvgString(
       )}</text>`
     );
 
-    const titleLines = wrapTextLines(node.step.title, 28, 2);
+    const titleLines = wrapThaiTextLines(
+      node.step.title,
+      Math.max(24, Math.floor((node.w - 24) / 6.8)),
+      2
+    );
     titleLines.forEach((line, idx) => {
       parts.push(
         `<text x="${node.x + 12}" y="${node.y + 56 + idx * 17}" fill="#0f172a" font-size="12" font-weight="700">${escapeXml(
@@ -855,14 +837,20 @@ function buildExportSvgString(
       );
       parts.push(
         `<text x="${node.x + 20}" y="${node.y + 103}" fill="#16265E" font-size="10" font-weight="700">${escapeXml(
-          metric.badge.slice(0, 36)
+          truncateThaiText(
+            metric.badge,
+            Math.max(28, Math.floor((node.w - 36) / 5.5))
+          )
         )}</text>`
       );
     }
 
     parts.push(
       `<text x="${node.x + 12}" y="${node.y + node.h - 24}" fill="#475569" font-size="10">${escapeXml(
-        (node.step.assignee || "ยังไม่ระบุผู้รับผิดชอบ").slice(0, 24)
+        truncateThaiText(
+          node.step.assignee || "ยังไม่ระบุผู้รับผิดชอบ",
+          24
+        )
       )}</text>`
     );
     const rightSummary = [
@@ -890,20 +878,34 @@ function buildExportSvgString(
         sub.item.done ? "#f0fdf4" : "#ffffff"
       }" stroke="${sub.item.done ? "#6ee7b7" : "#cbd5e1"}" stroke-width="1.2"/>`
     );
-    const subLines = wrapTextLines(sub.item.text, 28, 2);
+    // Crisp vector checkbox matching the screen UI instead of Unicode box glyphs
+    parts.push(
+      `<rect x="${sub.x + 10}" y="${sub.y + 10}" width="13" height="13" rx="3" fill="${
+        sub.item.done ? "#10b981" : "#ffffff"
+      }" stroke="${sub.item.done ? "#059669" : "#94a3b8"}" stroke-width="1.3"/>`
+    );
+    if (sub.item.done) {
+      parts.push(
+        `<path d="M ${sub.x + 13} ${sub.y + 16.5} L ${sub.x + 15.6} ${sub.y + 19.2} L ${sub.x + 20.5} ${sub.y + 13.5}" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`
+      );
+    }
+
+    const numberedText = `${sub.index + 1}. ${sub.item.text}`;
+    const subMaxVisual = Math.max(24, Math.floor((sub.w - 40) / 6.1));
+    const subLines = wrapThaiTextLines(numberedText, subMaxVisual, 2);
     subLines.forEach((line, idx) => {
       parts.push(
-        `<text x="${sub.x + 12}" y="${sub.y + 18 + idx * 14}" fill="${
-          sub.item.done ? "#64748b" : "#1e293b"
-        }" font-size="10.5" font-weight="600">${escapeXml(
-          `${sub.item.done ? "☑" : "☐"} ${line}`
-        )}</text>`
+        `<text x="${sub.x + 30}" y="${sub.y + 20 + idx * 15}" fill="${
+          sub.item.done ? "#94a3b8" : "#1e293b"
+        }" font-size="10.5" font-weight="600"${
+          sub.item.done ? ' text-decoration="line-through"' : ""
+        }>${escapeXml(line)}</text>`
       );
     });
     const subDurText = formatChecklistItemDuration(sub.item);
     if (subDurText) {
       parts.push(
-        `<text x="${sub.x + 12}" y="${sub.y + sub.h - 10}" fill="#0f766e" font-size="9.5" font-weight="700">${escapeXml(
+        `<text x="${sub.x + 30}" y="${sub.y + sub.h - 10}" fill="#0f766e" font-size="9.5" font-weight="700">${escapeXml(
           subDurText
         )}</text>`
       );
@@ -981,6 +983,26 @@ export function WorkflowDiagram({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const isExportingRef = useRef(false);
+  const embeddedFontCssRef = useRef("");
+
+  useEffect(() => {
+    let active = true;
+    void loadEmbeddedKanitFontCss().then((css) => {
+      if (active && css) {
+        embeddedFontCssRef.current = css;
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const ensureEmbeddedFontCss = async (): Promise<string> => {
+    if (embeddedFontCssRef.current) return embeddedFontCssRef.current;
+    const css = await loadEmbeddedKanitFontCss();
+    embeddedFontCssRef.current = css;
+    return css;
+  };
 
   useEffect(() => {
     if (!isExportMenuOpen) return;
@@ -1123,7 +1145,8 @@ export function WorkflowDiagram({
   const renderConfiguredExportPage = (
     page: ExportPageConfig,
     pageNumber: number,
-    totalPages: number
+    totalPages: number,
+    embeddedFontCssOverride?: string
   ) => {
     const filteredSteps = filterStepsForExportPage(steps, page);
     const pageExpandedIds = resolveExpandedIdsForExportPage(
@@ -1155,6 +1178,8 @@ export function WorkflowDiagram({
         pageNumber,
         totalPages,
         svgIdPrefix: `p${pageNumber}-`,
+        embeddedFontCss:
+          embeddedFontCssOverride ?? embeddedFontCssRef.current,
       }
     );
     return {
@@ -1172,8 +1197,14 @@ export function WorkflowDiagram({
     totalPages: number
   ) => {
     if (typeof window === "undefined") return;
+    const embeddedFontCss = await ensureEmbeddedFontCss();
     const { svg, canvasWidth, canvasHeight, stepCount } =
-      renderConfiguredExportPage(page, pageNumber, totalPages);
+      renderConfiguredExportPage(
+        page,
+        pageNumber,
+        totalPages,
+        embeddedFontCss
+      );
     if (stepCount === 0) return;
     const pngBlob = await renderSvgToPngBlob(svg, canvasWidth, canvasHeight);
     triggerBlobDownload(
@@ -1194,6 +1225,7 @@ export function WorkflowDiagram({
     setIsExportingPng(true);
     setExportError(null);
     try {
+      const embeddedFontCss = await ensureEmbeddedFontCss();
       const exportOrientation = resolveExportDiagramOrientation(
         preset,
         orientation
@@ -1207,7 +1239,8 @@ export function WorkflowDiagram({
         fiscalYearBE,
         liveMetricMap,
         phaseDurationMap,
-        preset
+        preset,
+        { embeddedFontCss }
       );
       const pngBlob = await renderSvgToPngBlob(svg, canvasWidth, canvasHeight);
       triggerBlobDownload(

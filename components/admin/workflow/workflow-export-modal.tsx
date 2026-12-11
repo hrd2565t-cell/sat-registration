@@ -10,6 +10,7 @@ import {
   createExportPackPages,
   describeExportPageScope,
   filterStepsForExportPage,
+  loadEmbeddedKanitFontCss,
   resolveExpandedIdsForExportPage,
   type ExportChecklistMode,
   type ExportPackTemplateId,
@@ -27,7 +28,8 @@ export interface WorkflowExportModalProps {
   onRenderPage: (
     page: ExportPageConfig,
     pageNumber: number,
-    totalPages: number
+    totalPages: number,
+    embeddedFontCss?: string
   ) => {
     svg: string;
     canvasWidth: number;
@@ -235,18 +237,29 @@ export function WorkflowExportModal({
     }
   };
 
-  const handlePrintMultiPagePdf = () => {
+  const handlePrintMultiPagePdf = async () => {
     if (actionLockRef.current || validEntries.length === 0) return;
+    // Open synchronously in the user click gesture before async font loading so browsers do not block the popup.
+    const printWin = window.open("", "_blank");
+    if (!printWin) {
+      setErrorMsg(
+        "เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป (Pop-up) กรุณาอนุญาตป๊อปอัปสำหรับเว็บไซต์นี้ หรือใช้ปุ่ม \"ดาวน์โหลด PNG ทีละหน้า\" แทนครับ"
+      );
+      return;
+    }
+
     actionLockRef.current = true;
     setErrorMsg(null);
     setBusyAction(`กำลังจัดเตรียมชุดพิมพ์ A4 (${validEntries.length} หน้า)...`);
     try {
+      const embeddedFontCss = await loadEmbeddedKanitFontCss();
       const renderedPages: PrintableA4SvgPage[] = validEntries.map(
         (entry, idx) => {
           const rendered = onRenderPage(
             entry.page,
             idx + 1,
-            validEntries.length
+            validEntries.length,
+            embeddedFontCss
           );
           return {
             svg: rendered.svg,
@@ -262,20 +275,17 @@ export function WorkflowExportModal({
 
       const html = buildMultiPagePrintHtml(
         renderedPages,
-        `แผนผังขั้นตอนการดำเนินงาน พ.ศ. ${fiscalYearBE}`
+        `แผนผังขั้นตอนการดำเนินงาน พ.ศ. ${fiscalYearBE}`,
+        embeddedFontCss
       );
-      const printWin = window.open("", "_blank");
-      if (!printWin) {
-        setErrorMsg(
-          "เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป (Pop-up) กรุณาอนุญาตป๊อปอัปสำหรับเว็บไซต์นี้ หรือใช้ปุ่ม \"ดาวน์โหลด PNG ทีละหน้า\" แทนครับ"
-        );
-        return;
-      }
       printWin.document.open();
       printWin.document.write(html);
       printWin.document.close();
     } catch (err) {
       console.warn("Multi-page PDF print failed:", err);
+      try {
+        printWin.close();
+      } catch {}
       setErrorMsg("ไม่สามารถสร้างหน้าพิมพ์ A4 หลายหน้าได้ กรุณาลองใหม่อีกครั้ง");
     } finally {
       actionLockRef.current = false;
@@ -673,7 +683,7 @@ export function WorkflowExportModal({
               </button>
               <button
                 type="button"
-                onClick={handlePrintMultiPagePdf}
+                onClick={() => void handlePrintMultiPagePdf()}
                 disabled={validEntries.length === 0 || Boolean(busyAction)}
                 className="rounded-xl bg-[#16265E] px-4 py-2 text-xs font-bold text-white hover:bg-[#1e337d] disabled:opacity-45 cursor-pointer"
               >

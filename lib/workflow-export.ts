@@ -1,5 +1,8 @@
 import type { WorkflowPhaseId, WorkflowStep } from "@/lib/workflow";
 
+export const WORKFLOW_EXPORT_FONT_FAMILY =
+  "'Kanit', 'Sarabun', 'Noto Sans Thai', 'Segoe UI', sans-serif";
+
 export type PngExportPreset = "a4-landscape" | "a4-portrait" | "auto";
 export type ExportDiagramOrientation = "horizontal" | "vertical";
 
@@ -515,10 +518,307 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
+// ---------------------------------------------------------------------------
+// Thai Grapheme / Word-Safe Wrapping & Embedded Kanit Font Support
+// ---------------------------------------------------------------------------
+
+const THAI_COMBINING_MARK_RE = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E\uFE0F]/g;
+const THAI_COMBINING_MARK_START_RE = /^[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E\uFE0F]/;
+
+/** Count visual characters excluding zero-width Thai combining vowels/tone marks. */
+export function visualThaiLength(text: string): number {
+  if (!text) return 0;
+  return Array.from(text.replace(THAI_COMBINING_MARK_RE, "")).length;
+}
+
+function splitThaiGraphemes(text: string): string[] {
+  if (!text) return [];
+  const rawTokens: string[] = [];
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const seg = new Intl.Segmenter("th", { granularity: "grapheme" });
+    for (const part of seg.segment(text)) {
+      rawTokens.push(part.segment);
+    }
+  } else {
+    const matches = text.match(
+      /[^\u0E31\u0E34-\u0E3A\u0E47-\u0E4E\uFE0F][\u0E31\u0E34-\u0E3A\u0E47-\u0E4E\uFE0F]*|[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E\uFE0F]+/g
+    );
+    if (matches) rawTokens.push(...matches);
+  }
+  const merged: string[] = [];
+  for (const token of rawTokens) {
+    if (THAI_COMBINING_MARK_START_RE.test(token) && merged.length > 0) {
+      merged[merged.length - 1] += token;
+    } else {
+      merged.push(token);
+    }
+  }
+  return merged;
+}
+
+function splitThaiWords(text: string): string[] {
+  if (!text) return [];
+  const rawTokens: string[] = [];
+  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+    const seg = new Intl.Segmenter("th", { granularity: "word" });
+    for (const part of seg.segment(text)) {
+      rawTokens.push(part.segment);
+    }
+  } else {
+    return splitThaiGraphemes(text);
+  }
+  const merged: string[] = [];
+  for (const token of rawTokens) {
+    if (THAI_COMBINING_MARK_START_RE.test(token) && merged.length > 0) {
+      merged[merged.length - 1] += token;
+    } else {
+      merged.push(token);
+    }
+  }
+  return merged;
+}
+
+/** Truncate Thai text at visual grapheme boundaries so combining marks never detach. */
+export function truncateThaiText(
+  text: string,
+  maxVisualChars: number
+): string {
+  const clean = text.trim();
+  if (!clean) return "";
+  const limit = Math.max(1, maxVisualChars);
+  if (visualThaiLength(clean) <= limit) return clean;
+  if (limit === 1) return "…";
+
+  const graphemes = splitThaiGraphemes(clean);
+  let out = "";
+  let count = 0;
+  for (const g of graphemes) {
+    const gLen = visualThaiLength(g);
+    if (count + gLen > limit - 1) break;
+    out += g;
+    count += gLen;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+/** Wrap Thai text onto lines by word boundaries without severing vowels/tone marks. */
+export function wrapThaiTextLines(
+  text: string,
+  maxVisualChars: number,
+  maxLines: number
+): string[] {
+  const clean = text.trim().replace(/\s+/g, " ");
+  if (!clean || maxLines <= 0) return [];
+  const limit = Math.max(4, maxVisualChars);
+  const words = splitThaiWords(clean);
+  const lines: string[] = [];
+  let current = "";
+
+  const pushCurrent = () => {
+    const trimmed = current.trim();
+    if (trimmed) lines.push(trimmed);
+    current = "";
+  };
+
+  for (let wi = 0; wi < words.length; wi++) {
+    const token = words[wi];
+    const candidate = current ? current + token : token.trimStart();
+    if (!candidate) continue;
+
+    if (visualThaiLength(candidate) <= limit) {
+      current = candidate;
+      continue;
+    }
+
+    // Current line already has content and reached last allowed line -> append rest & truncate cleanly.
+    if (lines.length === maxLines - 1) {
+      const remainder = (current + words.slice(wi).join("")).trim();
+      lines.push(truncateThaiText(remainder, limit));
+      current = "";
+      break;
+    }
+
+    if (current.trim()) {
+      pushCurrent();
+      const freshToken = token.trimStart();
+      if (!freshToken) continue;
+      if (visualThaiLength(freshToken) <= limit) {
+        current = freshToken;
+        continue;
+      }
+    }
+
+    // Single long word exceeding line limit -> break cleanly on grapheme boundaries.
+    const graphemes = splitThaiGraphemes(token.trimStart());
+    let chunk = "";
+    let gi = 0;
+    while (gi < graphemes.length) {
+      const g = graphemes[gi];
+      if (visualThaiLength(chunk + g) <= limit || !chunk) {
+        chunk += g;
+        gi++;
+      } else if (lines.length === maxLines - 1) {
+        const tail =
+          chunk + graphemes.slice(gi).join("") + words.slice(wi + 1).join("");
+        lines.push(truncateThaiText(tail.trim(), limit));
+        chunk = "";
+        current = "";
+        wi = words.length;
+        break;
+      } else {
+        lines.push(chunk.trimEnd());
+        chunk = "";
+      }
+    }
+    if (wi < words.length) {
+      current = chunk;
+    }
+  }
+
+  if (current.trim() && lines.length < maxLines) {
+    lines.push(truncateThaiText(current.trim(), limit));
+  }
+
+  return lines.slice(0, maxLines);
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(
+      ...bytes.subarray(i, Math.min(i + chunkSize, bytes.length))
+    );
+  }
+  return btoa(binary);
+}
+
+let cachedKanitFontCssPromise: Promise<string> | null = null;
+
+/** Collect same-origin Kanit woff2 @font-face rules as base64 CSS for standalone SVG/Print rendering. */
+export function loadEmbeddedKanitFontCss(): Promise<string> {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return Promise.resolve("");
+  }
+  if (cachedKanitFontCssPromise) {
+    return cachedKanitFontCssPromise;
+  }
+
+  cachedKanitFontCssPromise = (async () => {
+    try {
+      const entries: Array<{
+        weight: string;
+        style: string;
+        unicodeRange: string;
+        href: string;
+      }> = [];
+      const seenKeys = new Set<string>();
+      const allowedWeights = new Set(["400", "500", "600", "700"]);
+
+      for (const sheet of Array.from(document.styleSheets)) {
+        let rules: CSSRuleList;
+        try {
+          rules = sheet.cssRules;
+        } catch {
+          continue;
+        }
+        const baseHref = sheet.href || window.location.href;
+        for (const rule of Array.from(rules)) {
+          if (rule.type !== 5) continue; // CSSRule.FONT_FACE_RULE
+          const ffRule = rule as CSSFontFaceRule;
+          const styleDecl = ffRule.style;
+          const family = styleDecl.getPropertyValue("font-family");
+          if (!/kanit/i.test(family) || /fallback/i.test(family)) continue;
+
+          const weight = styleDecl.getPropertyValue("font-weight").trim() || "400";
+          if (!allowedWeights.has(weight)) continue;
+
+          const srcText = styleDecl.getPropertyValue("src");
+          const urlMatches = Array.from(
+            srcText.matchAll(/url\(["']?([^"')]+)["']?\)/g)
+          );
+          let woff2Url = "";
+          for (const m of urlMatches) {
+            const candidate = m[1];
+            if (candidate && /\.woff2(?:[?#].*)?$/i.test(candidate)) {
+              woff2Url = candidate;
+              break;
+            }
+          }
+          if (!woff2Url) continue;
+
+          let resolved: URL;
+          try {
+            resolved = new URL(woff2Url, baseHref);
+          } catch {
+            continue;
+          }
+          if (resolved.origin !== window.location.origin) continue;
+
+          const unicodeRange =
+            styleDecl.getPropertyValue("unicode-range").trim() || "";
+          const fontStyle =
+            styleDecl.getPropertyValue("font-style").trim() || "normal";
+          const dedupeKey = `${weight}|${unicodeRange}|${resolved.href}`;
+          if (seenKeys.has(dedupeKey)) continue;
+          seenKeys.add(dedupeKey);
+
+          entries.push({
+            weight,
+            style: fontStyle,
+            unicodeRange,
+            href: resolved.href,
+          });
+        }
+      }
+
+      if (entries.length === 0) {
+        cachedKanitFontCssPromise = null;
+        return "";
+      }
+
+      const dataUrlCache = new Map<string, string>();
+      const cssChunks = await Promise.all(
+        entries.map(async (entry) => {
+          try {
+            let dataUrl = dataUrlCache.get(entry.href);
+            if (!dataUrl) {
+              const res = await fetch(entry.href, { credentials: "same-origin" });
+              if (!res.ok) return "";
+              const buf = await res.arrayBuffer();
+              dataUrl = `data:font/woff2;base64,${arrayBufferToBase64(buf)}`;
+              dataUrlCache.set(entry.href, dataUrl);
+            }
+            const rangeLine = entry.unicodeRange
+              ? `unicode-range:${entry.unicodeRange};`
+              : "";
+            return `@font-face{font-family:'Kanit';font-style:${entry.style};font-weight:${entry.weight};font-display:swap;src:url('${dataUrl}') format('woff2');${rangeLine}}`;
+          } catch {
+            return "";
+          }
+        })
+      );
+
+      const combined = cssChunks.filter(Boolean).join("\n");
+      if (!combined) {
+        cachedKanitFontCssPromise = null;
+      }
+      return combined;
+    } catch {
+      cachedKanitFontCssPromise = null;
+      return "";
+    }
+  })();
+
+  return cachedKanitFontCssPromise;
+}
+
 /** Compile multiple rendered A4 vector SVGs into one standalone multi-page print/PDF HTML document. */
 export function buildMultiPagePrintHtml(
   pages: PrintableA4SvgPage[],
-  documentTitle: string
+  documentTitle: string,
+  embeddedFontCss = ""
 ): string {
   const safeTitle = escapeHtml(documentTitle || "แผนผังขั้นตอนการดำเนินงาน (A4)");
   const defaultOrientation =
@@ -538,7 +838,7 @@ export function buildMultiPagePrintHtml(
   <meta charset="utf-8" />
   <title>${safeTitle}</title>
   <style>
-    @page {
+${embeddedFontCss ? `    ${embeddedFontCss}\n` : ""}    @page {
       size: A4 ${defaultOrientation};
       margin: 0;
     }
@@ -559,7 +859,7 @@ export function buildMultiPagePrintHtml(
       margin: 0;
       padding: 0;
       background: #e2e8f0;
-      font-family: "Noto Sans Thai", "Sarabun", "Segoe UI", sans-serif;
+      font-family: ${WORKFLOW_EXPORT_FONT_FAMILY};
       color: #0f172a;
     }
     .no-print {
@@ -681,12 +981,15 @@ ${sheetBlocks}
   </main>
   <script>
     window.addEventListener("load", function () {
-      setTimeout(function () {
-        try {
-          window.focus();
-          window.print();
-        } catch (e) {}
-      }, 350);
+      var ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+      ready.then(function () {
+        setTimeout(function () {
+          try {
+            window.focus();
+            window.print();
+          } catch (e) {}
+        }, 200);
+      });
     });
   </script>
 </body>
