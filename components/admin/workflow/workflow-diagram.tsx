@@ -1,7 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  PNG_EXPORT_PRESET_OPTIONS,
+  buildFlowchartPngFilename,
+  computePngExportFrame,
+  resolveExportDiagramOrientation,
+  type PngExportPreset,
+} from "@/lib/workflow-export";
 import {
   WORKFLOW_PHASES,
   WORKFLOW_STATUS_META,
@@ -609,16 +616,14 @@ function buildExportSvgString(
   layout: DiagramLayout,
   fiscalYearBE: string,
   liveMetricMap: Map<string, WorkflowLiveMetricDisplay>,
-  phaseDurationMap: Map<WorkflowPhaseId, PhaseDurationDisplay>
-): { svg: string; width: number; height: number } {
-  const HEADER_H = 86;
-  const FOOTER_H = 36;
-  const totalW = Math.max(layout.width, 820);
-  const totalH = layout.height + HEADER_H + FOOTER_H;
+  phaseDurationMap: Map<WorkflowPhaseId, PhaseDurationDisplay>,
+  preset: PngExportPreset = "auto"
+): { svg: string; canvasWidth: number; canvasHeight: number } {
+  const frame = computePngExportFrame(layout.width, layout.height, preset);
   const parts: string[] = [];
 
   parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}" font-family="'Noto Sans Thai','Sarabun','Segoe UI',sans-serif">`
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.canvasWidth}" height="${frame.canvasHeight}" viewBox="0 0 ${frame.svgWidth} ${frame.svgHeight}" font-family="'Noto Sans Thai','Sarabun','Segoe UI',sans-serif">`
   );
   parts.push(`<defs>
     <marker id="arrow-completed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
@@ -631,20 +636,53 @@ function buildExportSvgString(
     <marker id="arrow-pending-sm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
   </defs>`);
 
-  parts.push(`<rect width="${totalW}" height="${totalH}" fill="#ffffff"/>`);
-  parts.push(`<rect x="0" y="0" width="${totalW}" height="${HEADER_H}" fill="#16265E"/>`);
   parts.push(
-    `<text x="28" y="34" fill="#ffffff" font-size="16" font-weight="700">${escapeXml(
-      "กองพัฒนาบุคลากรกีฬา ฝ่ายพัฒนากีฬาเป็นเลิศ การกีฬาแห่งประเทศไทย"
-    )}</text>`
+    `<rect width="${frame.svgWidth}" height="${frame.svgHeight}" fill="#ffffff"/>`
   );
-  parts.push(
-    `<text x="28" y="60" fill="#cbd5e1" font-size="13" font-weight="600">${escapeXml(
-      `แผนผังขั้นตอนการดำเนินงานโครงการ (Operational Flowchart) ประจำปีงบประมาณ พ.ศ. ${fiscalYearBE}`
-    )}</text>`
-  );
+  if (preset !== "auto") {
+    const headerW = frame.svgWidth - frame.marginX * 2;
+    parts.push(
+      `<rect x="${frame.marginX}" y="${frame.marginY}" width="${headerW}" height="${frame.headerHeight}" rx="10" fill="#16265E"/>`
+    );
+    parts.push(
+      `<text x="${frame.marginX + 26}" y="${frame.marginY + 34}" fill="#ffffff" font-size="16" font-weight="700">${escapeXml(
+        "กองพัฒนาบุคลากรกีฬา ฝ่ายพัฒนากีฬาเป็นเลิศ การกีฬาแห่งประเทศไทย"
+      )}</text>`
+    );
+    parts.push(
+      `<text x="${frame.marginX + 26}" y="${frame.marginY + 60}" fill="#cbd5e1" font-size="13" font-weight="600">${escapeXml(
+        `แผนผังขั้นตอนการดำเนินงานโครงการ (Operational Flowchart) ประจำปีงบประมาณ พ.ศ. ${fiscalYearBE}`
+      )}</text>`
+    );
+    const pillX = frame.svgWidth - frame.marginX - 118;
+    const pillY = frame.marginY + 28;
+    parts.push(
+      `<rect x="${pillX}" y="${pillY}" width="96" height="28" rx="14" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>`
+    );
+    parts.push(
+      `<text x="${pillX + 48}" y="${pillY + 18}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${escapeXml(
+        frame.badgeText
+      )}</text>`
+    );
+  } else {
+    parts.push(
+      `<rect x="0" y="0" width="${frame.svgWidth}" height="${frame.headerHeight}" fill="#16265E"/>`
+    );
+    parts.push(
+      `<text x="28" y="34" fill="#ffffff" font-size="16" font-weight="700">${escapeXml(
+        "กองพัฒนาบุคลากรกีฬา ฝ่ายพัฒนากีฬาเป็นเลิศ การกีฬาแห่งประเทศไทย"
+      )}</text>`
+    );
+    parts.push(
+      `<text x="28" y="60" fill="#cbd5e1" font-size="13" font-weight="600">${escapeXml(
+        `แผนผังขั้นตอนการดำเนินงานโครงการ (Operational Flowchart) ประจำปีงบประมาณ พ.ศ. ${fiscalYearBE}`
+      )}</text>`
+    );
+  }
 
-  parts.push(`<g transform="translate(0, ${HEADER_H})">`);
+  parts.push(
+    `<g transform="translate(${frame.diagramOffsetX.toFixed(2)}, ${frame.diagramOffsetY.toFixed(2)}) scale(${frame.diagramScale.toFixed(4)})">`
+  );
 
   // Phase swimlanes
   for (const p of layout.phases) {
@@ -829,14 +867,36 @@ function buildExportSvgString(
     month: "long",
     year: "numeric",
   });
-  parts.push(
-    `<text x="28" y="${totalH - 12}" fill="#64748b" font-size="10.5">${escapeXml(
-      `จัดพิมพ์จากระบบรับสมัครบุคลากรกีฬา เมื่อ ${dateText}`
-    )}</text>`
-  );
+  if (preset !== "auto") {
+    const lineY = frame.svgHeight - frame.marginY - frame.footerHeight;
+    const textY = frame.svgHeight - frame.marginY - 10;
+    parts.push(
+      `<line x1="${frame.marginX}" y1="${lineY}" x2="${frame.svgWidth - frame.marginX}" y2="${lineY}" stroke="#e2e8f0" stroke-width="1"/>`
+    );
+    parts.push(
+      `<text x="${frame.marginX + 4}" y="${textY}" fill="#64748b" font-size="10.5">${escapeXml(
+        `จัดพิมพ์จากระบบรับสมัครบุคลากรกีฬา เมื่อ ${dateText}`
+      )}</text>`
+    );
+    parts.push(
+      `<text x="${frame.svgWidth - frame.marginX - 4}" y="${textY}" text-anchor="end" fill="#64748b" font-size="10.5">${escapeXml(
+        `ขนาดกระดาษ: ${frame.pageLabel}`
+      )}</text>`
+    );
+  } else {
+    parts.push(
+      `<text x="28" y="${frame.svgHeight - 12}" fill="#64748b" font-size="10.5">${escapeXml(
+        `จัดพิมพ์จากระบบรับสมัครบุคลากรกีฬา เมื่อ ${dateText}`
+      )}</text>`
+    );
+  }
   parts.push("</svg>");
 
-  return { svg: parts.join(""), width: totalW, height: totalH };
+  return {
+    svg: parts.join(""),
+    canvasWidth: frame.canvasWidth,
+    canvasHeight: frame.canvasHeight,
+  };
 }
 
 export function WorkflowDiagram({
@@ -861,8 +921,34 @@ export function WorkflowDiagram({
     return active ? new Set([active.id]) : new Set();
   });
   const [isExportingPng, setIsExportingPng] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const isExportingRef = useRef(false);
+
+  useEffect(() => {
+    if (!isExportMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(e.target as Node)
+      ) {
+        setIsExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsExportMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isExportMenuOpen]);
 
   const phaseDurationMap = useMemo(() => {
     const map = new Map<WorkflowPhaseId, PhaseDurationDisplay>();
@@ -922,16 +1008,27 @@ export function WorkflowDiagram({
     setZoom(Math.round(ratio * 100) / 100);
   };
 
-  const handleDownloadPng = async () => {
-    if (isExportingPng || typeof window === "undefined") return;
+  const handleDownloadPng = async (preset: PngExportPreset) => {
+    if (isExportingRef.current || typeof window === "undefined") return;
+    isExportingRef.current = true;
+    setIsExportMenuOpen(false);
     setIsExportingPng(true);
     setExportError(null);
     try {
-      const { svg, width, height } = buildExportSvgString(
-        layout,
+      const exportOrientation = resolveExportDiagramOrientation(
+        preset,
+        orientation
+      );
+      const exportLayout =
+        exportOrientation === orientation
+          ? layout
+          : computeDiagramLayout(steps, exportOrientation, expandedStepIds);
+      const { svg, canvasWidth, canvasHeight } = buildExportSvgString(
+        exportLayout,
         fiscalYearBE,
         liveMetricMap,
-        phaseDurationMap
+        phaseDurationMap,
+        preset
       );
       const svgBlob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
       const url = URL.createObjectURL(svgBlob);
@@ -940,10 +1037,9 @@ export function WorkflowDiagram({
         const img = new window.Image();
         img.onload = () => {
           try {
-            const scale = 2;
             const canvas = document.createElement("canvas");
-            canvas.width = width * scale;
-            canvas.height = height * scale;
+            canvas.width = canvasWidth;
+            canvas.height = canvasHeight;
             const ctx = canvas.getContext("2d");
             if (!ctx) {
               URL.revokeObjectURL(url);
@@ -952,8 +1048,7 @@ export function WorkflowDiagram({
             }
             ctx.fillStyle = "#ffffff";
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.scale(scale, scale);
-            ctx.drawImage(img, 0, 0, width, height);
+            ctx.drawImage(img, 0, 0, canvasWidth, canvasHeight);
             URL.revokeObjectURL(url);
 
             canvas.toBlob((pngBlob) => {
@@ -964,7 +1059,7 @@ export function WorkflowDiagram({
               const pngUrl = URL.createObjectURL(pngBlob);
               const link = document.createElement("a");
               link.href = pngUrl;
-              link.download = `SAT-Flowchart-${fiscalYearBE}.png`;
+              link.download = buildFlowchartPngFilename(fiscalYearBE, preset);
               document.body.appendChild(link);
               link.click();
               document.body.removeChild(link);
@@ -988,6 +1083,7 @@ export function WorkflowDiagram({
         "ไม่สามารถสร้างภาพ PNG ได้บนเบราว์เซอร์นี้ กรุณาลองใช้ปุ่ม \"พิมพ์รายงาน A4\" หรือรีเฟรชหน้าแล้วลองใหม่"
       );
     } finally {
+      isExportingRef.current = false;
       setIsExportingPng(false);
     }
   };
@@ -1003,9 +1099,9 @@ export function WorkflowDiagram({
   }, [layout.subNodes]);
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden print:hidden">
+    <div className="rounded-xl border border-slate-200 bg-white shadow-sm print:hidden">
       {/* Diagram Controls Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-xl border-b border-slate-200 bg-slate-50 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
             <button
@@ -1084,14 +1180,61 @@ export function WorkflowDiagram({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleDownloadPng()}
-            disabled={isExportingPng || steps.length === 0}
-            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-          >
-            {isExportingPng ? "กำลังสร้างภาพ..." : "ดาวน์โหลดภาพ PNG"}
-          </button>
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setIsExportMenuOpen((prev) => !prev)}
+              disabled={isExportingPng || steps.length === 0}
+              aria-haspopup="menu"
+              aria-expanded={isExportMenuOpen}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+            >
+              <span>{isExportingPng ? "กำลังสร้างภาพ..." : "ดาวน์โหลดภาพ PNG"}</span>
+              <span aria-hidden="true" className="text-[10px]">
+                ▾
+              </span>
+            </button>
+
+            {isExportMenuOpen && (
+              <div
+                role="menu"
+                aria-label="เลือกรูปแบบขนาดภาพ PNG"
+                className="absolute right-0 top-full mt-1.5 z-30 w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+              >
+                <div className="px-2.5 py-1 text-[11px] font-bold text-slate-500">
+                  เลือกขนาดกระดาษที่ต้องการบันทึก
+                </div>
+                <div className="space-y-1">
+                  {PNG_EXPORT_PRESET_OPTIONS.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleDownloadPng(option.id)}
+                      className="w-full rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-emerald-50 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-800">
+                          {option.label}
+                        </span>
+                        {option.badge && (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                            {option.badge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        {option.description}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-1.5 border-t border-slate-100 px-2.5 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-slate-500">
+                  ระบบจะจัดแนวผังให้เหมาะกับกระดาษ A4 อัตโนมัติโดยไม่เปลี่ยนหน้าจอที่ดูอยู่
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1135,7 +1278,7 @@ export function WorkflowDiagram({
       {/* Scrollable Interactive Canvas */}
       <div
         ref={containerRef}
-        className="overflow-auto bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:18px_18px] bg-slate-50/60 p-3"
+        className="overflow-auto rounded-b-xl bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:18px_18px] bg-slate-50/60 p-3"
       >
         <div
           style={{
