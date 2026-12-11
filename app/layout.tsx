@@ -3,6 +3,7 @@ import { Geist_Mono } from "next/font/google";
 import { Kanit } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import { VisitorTracker } from "@/components/analytics/visitor-tracker";
+import { VersionUpdateNotifier } from "@/components/layout/version-update-notifier";
 import "./globals.css";
 
 const geistMono = Geist_Mono({
@@ -45,6 +46,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col">
         {children}
         <VisitorTracker />
+        <VersionUpdateNotifier />
         <Analytics />
       </body>
     </html>

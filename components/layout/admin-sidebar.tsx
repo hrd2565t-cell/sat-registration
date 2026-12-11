@@ -5,6 +5,12 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePendingCount } from "@/lib/applications-store";
 import { usePendingClaimsCount } from "@/lib/claims-store";
+import { formatThaiBuildTime } from "@/lib/app-version";
+import {
+  applyAppUpdate,
+  checkForAppUpdate,
+  useAppVersionState,
+} from "@/lib/version-store";
 
 export type AdminNavKey =
   | "dashboard"
@@ -185,6 +191,8 @@ function SidebarContent({
 }) {
   const pendingCount = usePendingCount();
   const pendingClaimsCount = usePendingClaimsCount();
+  const versionState = useAppVersionState();
+  const builtLabel = formatThaiBuildTime(versionState.currentBuiltAt);
 
   return (
     <>
@@ -207,7 +215,7 @@ function SidebarContent({
 
       <div className="mx-1.5 mt-1 h-px bg-white/10" />
 
-      <nav className="mt-4 flex flex-col gap-1 px-1.5">
+      <nav className="mt-4 flex flex-1 flex-col gap-1 overflow-y-auto px-1.5">
         {navItems.map((item) => {
           const active = item.key === activeKey;
           const isDashboard = item.key === "dashboard";
@@ -270,6 +278,52 @@ function SidebarContent({
           );
         })}
       </nav>
+
+      {/* Version Status Footer */}
+      <div className="mt-auto border-t border-white/10 px-3 py-2.5 text-[10px] text-white/75">
+        {versionState.hasUpdate ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5 font-bold text-amber-300">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400 animate-pulse" />
+              <span className="truncate">
+                มีอัปเดต v.{versionState.latestVersion}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => applyAppUpdate()}
+              className="w-full rounded bg-amber-400 px-2 py-1 text-[10px] font-extrabold text-slate-950 transition-colors hover:bg-amber-300 cursor-pointer"
+            >
+              🔄 รีเฟรชอัปเดต
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                <span>ล่าสุดแล้ว</span>
+              </span>
+              <span className="font-mono text-[9.5px] text-white/60">
+                v.{versionState.currentVersion}
+              </span>
+            </div>
+            {builtLabel && (
+              <p className="text-[9px] text-white/45 truncate">
+                อัปเดต: {builtLabel} น.
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={versionState.isChecking}
+              onClick={() => void checkForAppUpdate(true)}
+              className="mt-0.5 text-[9.5px] font-semibold text-blue-200/80 hover:text-white underline-offset-2 hover:underline disabled:opacity-50 cursor-pointer"
+            >
+              {versionState.isChecking ? "กำลังตรวจสอบ..." : "เช็กเวอร์ชันล่าสุด"}
+            </button>
+          </div>
+        )}
+      </div>
     </>
   );
 }
