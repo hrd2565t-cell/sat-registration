@@ -13,9 +13,11 @@ import {
   loadEmbeddedKanitFontCss,
   resolveExpandedIdsForExportPage,
   resolveExportDiagramOrientation,
+  splitPhasesIntoTwoBalancedRows,
   truncateThaiText,
   visualThaiLength,
   wrapThaiTextLines,
+  type ExportDiagramOrientation,
   type ExportPageConfig,
   type PngExportPreset,
 } from "@/lib/workflow-export";
@@ -39,7 +41,7 @@ import {
   type WorkflowStepStatus,
 } from "@/lib/workflow";
 
-type DiagramOrientation = "horizontal" | "vertical";
+type DiagramOrientation = ExportDiagramOrientation;
 
 interface WorkflowDiagramProps {
   steps: WorkflowStep[];
@@ -197,7 +199,371 @@ function computeDiagramLayout(
     }
   }
 
-  if (orientation === "horizontal") {
+  if (orientation === "horizontal-2row" && phaseGroups.length >= 2) {
+    const NODE_W = 248;
+    const NODE_H = 164;
+    const STEP_GAP_X = 52;
+    const PHASE_GAP_X = 56;
+    const PHASE_PAD_X = 20;
+    const PHASE_HEADER_H = 70;
+    const SUB_W = 232;
+    const SUB_GAP_Y = 12;
+    const ROW_GAP_Y = 64;
+    const OUTER_PAD_X = 44;
+
+    const measurePhaseW = (stepCount: number) =>
+      stepCount * NODE_W +
+      Math.max(0, stepCount - 1) * STEP_GAP_X +
+      PHASE_PAD_X * 2;
+
+    const phaseWidths = phaseGroups.map((g) => ({
+      phaseId: g.meta.id,
+      stepCount: g.steps.length,
+      width: measurePhaseW(g.steps.length),
+    }));
+    const { topPhaseIds, bottomPhaseIds } = splitPhasesIntoTwoBalancedRows(
+      phaseWidths,
+      PHASE_GAP_X
+    );
+    const topSet = new Set(topPhaseIds);
+    const bottomSet = new Set(bottomPhaseIds);
+    const topGroups = phaseGroups.filter((g) => topSet.has(g.meta.id));
+    const bottomGroups = phaseGroups.filter((g) => bottomSet.has(g.meta.id));
+    const rowGroupLists = [topGroups, bottomGroups].filter((r) => r.length > 0);
+
+    const measureRowW = (groups: typeof phaseGroups) => {
+      if (groups.length === 0) return 0;
+      return (
+        groups.reduce((acc, g) => acc + measurePhaseW(g.steps.length), 0) +
+        (groups.length - 1) * PHASE_GAP_X
+      );
+    };
+
+    const rowWidths = rowGroupLists.map(measureRowW);
+    const contentMaxW = Math.max(...rowWidths, 360);
+    const totalWidth = Math.max(
+      tightBounds ? 360 : 760,
+      contentMaxW + OUTER_PAD_X * 2
+    );
+
+    const stepRowIndex = new Map<string, number>();
+    rowGroupLists.forEach((groups, rIdx) => {
+      for (const g of groups) {
+        for (const s of g.steps) {
+          stepRowIndex.set(s.id, rIdx);
+        }
+      }
+    });
+
+    const rowMeta: Array<{
+      leftX: number;
+      rightX: number;
+      topY: number;
+      bottomY: number;
+      nodeTopY: number;
+    }> = [];
+
+    let nextRowTopY = 18;
+    for (let rIdx = 0; rIdx < rowGroupLists.length; rIdx++) {
+      const groups = rowGroupLists[rIdx];
+      const rowW = rowWidths[rIdx];
+      const rowTopY = nextRowTopY;
+
+      let sameRowArcs = 0;
+      for (const g of groups) {
+        for (const s of g.steps) {
+          for (const c of s.connections || []) {
+            if (stepRowIndex.get(c.targetStepId) === rIdx) {
+              sameRowArcs += 1;
+            }
+          }
+        }
+      }
+      const arcLaneH =
+        sameRowArcs > 0 ? Math.min(96, 40 + sameRowArcs * 20) : 14;
+      const nodeTopY = rowTopY + PHASE_HEADER_H + arcLaneH;
+
+      let cursorX = Math.round((totalWidth - rowW) / 2);
+      const rowLeftX = cursorX;
+      let rowMaxY = nodeTopY + NODE_H;
+      const rowBands: PositionedPhaseBand[] = [];
+
+      for (const group of groups) {
+        const phaseStartX = cursorX;
+        let innerX = phaseStartX + PHASE_PAD_X;
+
+        for (let i = 0; i < group.steps.length; i++) {
+          const step = group.steps[i];
+          const node: PositionedNode = {
+            step,
+            x: innerX,
+            y: nodeTopY,
+            w: NODE_W,
+            h: NODE_H,
+            phaseMeta: group.meta,
+          };
+          nodes.push(node);
+          nodeById.set(step.id, node);
+
+          if (expandedStepIds.has(step.id) && step.checklist.length > 0) {
+            let subY = nodeTopY + NODE_H + 24;
+            const subX = innerX + 16;
+            for (let ci = 0; ci < step.checklist.length; ci++) {
+              const item = step.checklist[ci];
+              const subH = estimateSubNodeHeight(item);
+              subNodes.push({
+                parentStep: step,
+                item,
+                index: ci,
+                x: subX,
+                y: subY,
+                w: SUB_W,
+                h: subH,
+              });
+              rowMaxY = Math.max(rowMaxY, subY + subH);
+              subY += subH + SUB_GAP_Y;
+            }
+          }
+
+          innerX += NODE_W;
+          if (i < group.steps.length - 1) {
+            innerX += STEP_GAP_X;
+          }
+        }
+
+        const phaseWidth = measurePhaseW(group.steps.length);
+        const completedCount = group.steps.filter(
+          (s) => s.status === "completed"
+        ).length;
+        const band: PositionedPhaseBand = {
+          meta: group.meta,
+          x: phaseStartX,
+          y: rowTopY,
+          w: phaseWidth,
+          h: 0,
+          completedCount,
+          totalCount: group.steps.length,
+        };
+        phases.push(band);
+        rowBands.push(band);
+        cursorX = phaseStartX + phaseWidth + PHASE_GAP_X;
+      }
+
+      const rowBottomY = rowMaxY + 24;
+      for (const band of rowBands) {
+        band.h = rowBottomY - rowTopY;
+      }
+      rowMeta.push({
+        leftX: rowLeftX,
+        rightX: rowLeftX + rowW,
+        topY: rowTopY,
+        bottomY: rowBottomY,
+        nodeTopY,
+      });
+      nextRowTopY = rowBottomY + ROW_GAP_Y;
+    }
+
+    const totalHeight =
+      (rowMeta[rowMeta.length - 1]?.bottomY ?? 220) + 20;
+    const edges: EdgePath[] = [];
+
+    // 1. Sequential step-to-step arrows (same-row Bezier + Z-pattern row transition)
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const from = nodes[i];
+      const to = nodes[i + 1];
+      const fromRow = stepRowIndex.get(from.step.id) ?? 0;
+      const toRow = stepRowIndex.get(to.step.id) ?? 0;
+      const isGap = to.step.order !== from.step.order + 1;
+
+      const flowStatus: WorkflowStepStatus =
+        from.step.status === "completed" && to.step.status === "in_progress"
+          ? "in_progress"
+          : from.step.status === "completed"
+            ? "completed"
+            : from.step.status === "in_progress"
+              ? "in_progress"
+              : from.step.status === "blocked"
+                ? "blocked"
+                : "pending";
+
+      if (fromRow === toRow) {
+        const x1 = from.x + from.w;
+        const y1 = from.y + from.h / 2;
+        const x2 = to.x - 4;
+        const y2 = to.y + to.h / 2;
+        const dx = Math.max(24, (x2 - x1) * 0.45);
+        const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+        edges.push({
+          id: `seq-${from.step.id}-${to.step.id}`,
+          d,
+          stroke: isGap ? "#64748b" : STATUS_HEX[flowStatus].stroke,
+          dashed: isGap,
+          animated: !isGap && flowStatus === "in_progress",
+          markerEnd: isGap
+            ? "url(#arrow-pending)"
+            : STATUS_HEX[flowStatus].marker,
+          label: isGap ? `ข้ามไป #${to.step.order}` : undefined,
+          labelX: isGap ? (x1 + x2) / 2 : undefined,
+          labelY: isGap ? (y1 + y2) / 2 : undefined,
+          strokeWidth: isGap ? 2 : flowStatus === "in_progress" ? 3 : 2.5,
+        });
+      } else {
+        const topMeta = rowMeta[fromRow];
+        const botMeta = rowMeta[toRow];
+        const x1 = from.x + from.w;
+        const y1 = from.y + from.h / 2;
+        const x2 = to.x - 4;
+        const y2 = to.y + to.h / 2;
+        const turnRightX = topMeta.rightX + 20;
+        const midChannelY = topMeta.bottomY + ROW_GAP_Y / 2;
+        const turnLeftX = botMeta.leftX - 20;
+        const r = Math.min(
+          12,
+          Math.max(4, Math.abs(midChannelY - y1) / 2),
+          Math.max(4, Math.abs(y2 - midChannelY) / 2),
+          Math.max(4, Math.abs(turnRightX - turnLeftX) / 2)
+        );
+        const d = [
+          `M ${x1} ${y1}`,
+          `L ${turnRightX - r} ${y1}`,
+          `Q ${turnRightX} ${y1} ${turnRightX} ${y1 + r}`,
+          `L ${turnRightX} ${midChannelY - r}`,
+          `Q ${turnRightX} ${midChannelY} ${turnRightX - r} ${midChannelY}`,
+          `L ${turnLeftX + r} ${midChannelY}`,
+          `Q ${turnLeftX} ${midChannelY} ${turnLeftX} ${midChannelY + r}`,
+          `L ${turnLeftX} ${y2 - r}`,
+          `Q ${turnLeftX} ${y2} ${turnLeftX + r} ${y2}`,
+          `L ${x2} ${y2}`,
+        ].join(" ");
+        edges.push({
+          id: `seq-${from.step.id}-${to.step.id}`,
+          d,
+          stroke: isGap ? "#64748b" : STATUS_HEX[flowStatus].stroke,
+          dashed: isGap,
+          animated: !isGap && flowStatus === "in_progress",
+          markerEnd: isGap
+            ? "url(#arrow-pending)"
+            : STATUS_HEX[flowStatus].marker,
+          label: isGap ? `ข้ามไป #${to.step.order}` : undefined,
+          labelX: isGap ? (turnLeftX + turnRightX) / 2 : undefined,
+          labelY: isGap ? midChannelY : undefined,
+          strokeWidth: isGap ? 2 : flowStatus === "in_progress" ? 3 : 2.5,
+        });
+      }
+    }
+
+    // 2. Checklist tree branch connectors
+    const subByParent = new Map<string, PositionedSubNode[]>();
+    for (const sn of subNodes) {
+      const arr = subByParent.get(sn.parentStep.id) || [];
+      arr.push(sn);
+      subByParent.set(sn.parentStep.id, arr);
+    }
+    for (const [parentId, children] of subByParent.entries()) {
+      const parent = nodeById.get(parentId);
+      if (!parent || children.length === 0) continue;
+      const spineX = parent.x + 8;
+      const startY = parent.y + parent.h;
+      const lastChild = children[children.length - 1];
+      const endSpineY = lastChild.y + lastChild.h / 2;
+
+      edges.push({
+        id: `sub-spine-${parentId}`,
+        d: `M ${spineX} ${startY} L ${spineX} ${endSpineY}`,
+        stroke: "#94a3b8",
+        dashed: false,
+        animated: false,
+        markerEnd: "",
+        strokeWidth: 1.8,
+      });
+
+      for (const child of children) {
+        const cy = child.y + child.h / 2;
+        edges.push({
+          id: `sub-arm-${parentId}-${child.item.id}`,
+          d: `M ${spineX} ${cy} L ${child.x - 2} ${cy}`,
+          stroke: child.item.done ? "#10b981" : "#94a3b8",
+          dashed: false,
+          animated: false,
+          markerEnd: child.item.done
+            ? "url(#arrow-completed-sm)"
+            : "url(#arrow-pending-sm)",
+          strokeWidth: 1.8,
+        });
+      }
+    }
+
+    // 3. Custom cross-step / loop arcs
+    let arcIdx = 0;
+    for (const from of nodes) {
+      for (const conn of from.step.connections || []) {
+        const to = nodeById.get(conn.targetStepId);
+        if (!to) continue;
+        const fromRow = stepRowIndex.get(from.step.id) ?? 0;
+        const toRow = stepRowIndex.get(to.step.id) ?? 0;
+        const isBackward = to.step.order < from.step.order;
+        const idx = arcIdx;
+        arcIdx += 1;
+
+        if (fromRow === toRow) {
+          const offset = 22 + (idx % 4) * 20;
+          const x1 = from.x + from.w / 2;
+          const y1 = from.y - 2;
+          const x2 = to.x + to.w / 2;
+          const y2 = to.y - 4;
+          const ctrlY = Math.max(
+            rowMeta[fromRow].topY + PHASE_HEADER_H + 8,
+            from.y - offset - 26
+          );
+          const d = `M ${x1} ${y1} C ${x1} ${ctrlY}, ${x2} ${ctrlY}, ${x2} ${y2}`;
+          edges.push({
+            id: `custom-${from.step.id}-${conn.id}`,
+            d,
+            stroke: isBackward ? "#d97706" : "#4f46e5",
+            dashed: conn.style !== "solid",
+            animated: false,
+            markerEnd: isBackward ? "url(#arrow-loop)" : "url(#arrow-custom)",
+            label: conn.label,
+            labelX: (x1 + x2) / 2,
+            labelY: 0.125 * y1 + 0.75 * ctrlY + 0.125 * y2,
+            strokeWidth: 2,
+          });
+        } else {
+          const fromIsTop = fromRow < toRow;
+          const x1 = from.x + from.w / 2;
+          const y1 = fromIsTop ? from.y + from.h + 2 : from.y - 2;
+          const x2 = to.x + to.w / 2;
+          const y2 = fromIsTop ? to.y - 4 : to.y + to.h + 4;
+          const midChannelY =
+            rowMeta[0].bottomY + ROW_GAP_Y / 2 + ((idx % 3) - 1) * 10;
+          const d = `M ${x1} ${y1} C ${x1} ${midChannelY}, ${x2} ${midChannelY}, ${x2} ${y2}`;
+          edges.push({
+            id: `custom-${from.step.id}-${conn.id}`,
+            d,
+            stroke: isBackward ? "#d97706" : "#4f46e5",
+            dashed: conn.style !== "solid",
+            animated: false,
+            markerEnd: isBackward ? "url(#arrow-loop)" : "url(#arrow-custom)",
+            label: conn.label,
+            labelX: (x1 + x2) / 2,
+            labelY: 0.125 * y1 + 0.75 * midChannelY + 0.125 * y2,
+            strokeWidth: 2,
+          });
+        }
+      }
+    }
+
+    return {
+      width: totalWidth,
+      height: totalHeight,
+      phases,
+      nodes,
+      subNodes,
+      edges,
+    };
+  }
+
+  if (orientation === "horizontal" || orientation === "horizontal-2row") {
     const NODE_W = 248;
     const NODE_H = 164;
     const STEP_GAP_X = 56;
@@ -1156,13 +1522,14 @@ export function WorkflowDiagram({
     );
     const exportOrientation = resolveExportDiagramOrientation(
       page.paperPreset,
-      orientation
+      orientation,
+      filteredSteps
     );
     const pageLayout = computeDiagramLayout(
       filteredSteps,
       exportOrientation,
       pageExpandedIds,
-      filteredSteps.length < steps.length
+      true
     );
     const scopeLabel =
       page.title.trim() ||
@@ -1228,12 +1595,19 @@ export function WorkflowDiagram({
       const embeddedFontCss = await ensureEmbeddedFontCss();
       const exportOrientation = resolveExportDiagramOrientation(
         preset,
-        orientation
+        orientation,
+        steps
       );
+      const tightExport = preset !== "auto";
       const exportLayout =
-        exportOrientation === orientation
+        exportOrientation === orientation && !tightExport
           ? layout
-          : computeDiagramLayout(steps, exportOrientation, expandedStepIds);
+          : computeDiagramLayout(
+              steps,
+              exportOrientation,
+              expandedStepIds,
+              tightExport
+            );
       const { svg, canvasWidth, canvasHeight } = buildExportSvgString(
         exportLayout,
         fiscalYearBE,
@@ -1283,7 +1657,18 @@ export function WorkflowDiagram({
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              แนวนอน (ซ้าย → ขวา)
+              แนวนอน
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrientation("horizontal-2row")}
+              className={`rounded-md px-2.5 py-1 font-bold transition-colors cursor-pointer ${
+                orientation === "horizontal-2row"
+                  ? "bg-[#16265E] text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              แนวนอน 2 แถว
             </button>
             <button
               type="button"
@@ -1294,7 +1679,7 @@ export function WorkflowDiagram({
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              แนวตั้ง (บน → ล่าง)
+              แนวตั้ง
             </button>
           </div>
 

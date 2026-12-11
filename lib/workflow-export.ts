@@ -4,7 +4,10 @@ export const WORKFLOW_EXPORT_FONT_FAMILY =
   "'Kanit', 'Sarabun', 'Noto Sans Thai', 'Segoe UI', sans-serif";
 
 export type PngExportPreset = "a4-landscape" | "a4-portrait" | "auto";
-export type ExportDiagramOrientation = "horizontal" | "vertical";
+export type ExportDiagramOrientation =
+  | "horizontal"
+  | "horizontal-2row"
+  | "vertical";
 
 export interface PngExportPresetOption {
   id: PngExportPreset;
@@ -17,7 +20,7 @@ export const PNG_EXPORT_PRESET_OPTIONS: PngExportPresetOption[] = [
   {
     id: "a4-landscape",
     label: "A4 แนวนอน (297×210 มม.)",
-    description: "จัดผังแนวนอนพอดี 1 หน้า · 300 DPI",
+    description: "จัดผังแนวนอนเต็ม 1 หน้า (แบ่ง 2 แถวอัตโนมัติ) · 300 DPI",
     badge: "แนะนำ",
   },
   {
@@ -93,12 +96,78 @@ const A4_FRAMES: Record<
   },
 };
 
+export interface PhaseWidthItem {
+  phaseId: WorkflowPhaseId;
+  width: number;
+  stepCount: number;
+}
+
+/** Split ordered phases into two horizontal rows minimizing peak row width and width imbalance. */
+export function splitPhasesIntoTwoBalancedRows(
+  phaseWidths: PhaseWidthItem[],
+  phaseGapX = 56
+): {
+  topPhaseIds: WorkflowPhaseId[];
+  bottomPhaseIds: WorkflowPhaseId[];
+} {
+  if (phaseWidths.length <= 1) {
+    return {
+      topPhaseIds: phaseWidths.map((p) => p.phaseId),
+      bottomPhaseIds: [],
+    };
+  }
+
+  const measureRowWidth = (items: PhaseWidthItem[]): number => {
+    if (items.length === 0) return 0;
+    let sum = 0;
+    for (const item of items) sum += item.width;
+    return sum + (items.length - 1) * phaseGapX;
+  };
+
+  let bestK = 1;
+  let bestPeak = Infinity;
+  let bestDiff = Infinity;
+
+  for (let k = 1; k < phaseWidths.length; k++) {
+    const topW = measureRowWidth(phaseWidths.slice(0, k));
+    const botW = measureRowWidth(phaseWidths.slice(k));
+    const peak = Math.max(topW, botW);
+    const diff = Math.abs(topW - botW);
+    if (peak < bestPeak - 0.5 || (Math.abs(peak - bestPeak) <= 0.5 && diff < bestDiff)) {
+      bestPeak = peak;
+      bestDiff = diff;
+      bestK = k;
+    }
+  }
+
+  return {
+    topPhaseIds: phaseWidths.slice(0, bestK).map((p) => p.phaseId),
+    bottomPhaseIds: phaseWidths.slice(bestK).map((p) => p.phaseId),
+  };
+}
+
+/** Return true when an A4 Landscape export benefits from 2-row horizontal balancing. */
+export function shouldUseTwoRowHorizontalExport(
+  steps: WorkflowStep[],
+  preset: PngExportPreset
+): boolean {
+  if (preset !== "a4-landscape") return false;
+  if (steps.length < 5) return false;
+  const distinctPhases = new Set(steps.map((s) => s.phase));
+  return distinctPhases.size >= 2;
+}
+
 /** Resolve which diagram orientation maximizes readability for the selected PNG preset. */
 export function resolveExportDiagramOrientation(
   preset: PngExportPreset,
-  currentOrientation: ExportDiagramOrientation
+  currentOrientation: ExportDiagramOrientation,
+  steps?: WorkflowStep[]
 ): ExportDiagramOrientation {
-  if (preset === "a4-landscape") return "horizontal";
+  if (preset === "a4-landscape") {
+    return steps && shouldUseTwoRowHorizontalExport(steps, preset)
+      ? "horizontal-2row"
+      : "horizontal";
+  }
   if (preset === "a4-portrait") return "vertical";
   return currentOrientation;
 }
