@@ -6,9 +6,13 @@ import { compressImageFile } from "@/lib/image-compression";
 import {
   WORKFLOW_PHASES,
   WORKFLOW_STATUS_META,
+  calculateInclusiveDays,
+  computeChecklistRollup,
+  formatChecklistItemDuration,
   formatThaiShortDate,
   isSafeWorkflowAttachmentUrl,
   isStepOverdue,
+  parseIsoDateToUtcMs,
   type WorkflowAttachment,
   type WorkflowChecklistItem,
   type WorkflowConnection,
@@ -97,8 +101,10 @@ export function WorkflowStepDrawer({
     step.checklist
   );
   const [newCheckItem, setNewCheckItem] = useState("");
+  const [newCheckDays, setNewCheckDays] = useState("");
   const [editingCheckId, setEditingCheckId] = useState<string | null>(null);
   const [editingCheckText, setEditingCheckText] = useState("");
+  const [timingCheckId, setTimingCheckId] = useState<string | null>(null);
   const [draggedCheckIndex, setDraggedCheckIndex] = useState<number | null>(
     null
   );
@@ -156,20 +162,31 @@ export function WorkflowStepDrawer({
   }, [handleCloseWithoutSave]);
 
   const checklistDoneCount = checklist.filter((c) => c.done).length;
+  const stepRollup = computeChecklistRollup(checklist);
   const overdue = isStepOverdue({ dueDate, status });
 
   const handleAddChecklistItem = () => {
     const text = newCheckItem.trim();
     if (!text) return;
+    const parsedDays = Number(newCheckDays.trim());
+    const durationDays =
+      newCheckDays.trim() &&
+      Number.isInteger(parsedDays) &&
+      parsedDays >= 1 &&
+      parsedDays <= 999
+        ? parsedDays
+        : undefined;
     setChecklist((prev) => [
       ...prev,
       {
         id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         text,
         done: false,
+        ...(durationDays !== undefined ? { durationDays } : {}),
       },
     ]);
     setNewCheckItem("");
+    setNewCheckDays("");
   };
 
   const handleToggleChecklistItem = (itemId: string) => {
@@ -205,10 +222,82 @@ export function WorkflowStepDrawer({
       setAttachingCheckId(null);
       setAttachError(null);
     }
+    if (timingCheckId === itemId) {
+      setTimingCheckId(null);
+    }
     setChecklist((prev) => prev.filter((item) => item.id !== itemId));
   };
 
+  const handleToggleTimingPanel = (itemId: string) => {
+    setAttachingCheckId(null);
+    setAttachError(null);
+    setTimingCheckId((prev) => (prev === itemId ? null : itemId));
+  };
+
+  const handleUpdateChecklistTiming = (
+    itemId: string,
+    patch: { durationDays?: number; startDate?: string; endDate?: string }
+  ) => {
+    setChecklist((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const nextStart =
+          patch.startDate !== undefined ? patch.startDate : item.startDate;
+        const nextEnd =
+          patch.endDate !== undefined ? patch.endDate : item.endDate;
+        let nextDays =
+          patch.durationDays !== undefined
+            ? patch.durationDays
+            : item.durationDays;
+
+        if (
+          (patch.startDate !== undefined || patch.endDate !== undefined) &&
+          nextStart &&
+          nextEnd
+        ) {
+          const span = calculateInclusiveDays(nextStart, nextEnd);
+          if (span !== null) {
+            nextDays = span;
+          }
+        }
+
+        const cleanStart = nextStart?.trim() || undefined;
+        const cleanEnd = nextEnd?.trim() || undefined;
+        const cleanDays =
+          typeof nextDays === "number" &&
+          Number.isInteger(nextDays) &&
+          nextDays >= 1 &&
+          nextDays <= 999
+            ? nextDays
+            : undefined;
+
+        return {
+          ...item,
+          durationDays: cleanDays,
+          startDate: cleanStart,
+          endDate: cleanEnd,
+        };
+      })
+    );
+  };
+
+  const handleClearChecklistTiming = (itemId: string) => {
+    setChecklist((prev) =>
+      prev.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              durationDays: undefined,
+              startDate: undefined,
+              endDate: undefined,
+            }
+          : item
+      )
+    );
+  };
+
   const handleToggleAttachPanel = (itemId: string) => {
+    setTimingCheckId(null);
     if (attachingCheckId === itemId) {
       setAttachingCheckId(null);
       setAttachError(null);
@@ -659,13 +748,20 @@ export function WorkflowStepDrawer({
 
           {/* Checklist Section */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-bold text-slate-800">
                 รายการย่อย (Checklist)
               </h3>
-              <span className="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                {checklistDoneCount}/{checklist.length} รายการ
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {stepRollup.datedItemCount > 0 && (
+                  <span className="rounded-full bg-teal-50 border border-teal-200 px-2 py-0.5 text-[10.5px] font-bold text-teal-800">
+                    ⏱ {stepRollup.displayText}
+                  </span>
+                )}
+                <span className="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                  {checklistDoneCount}/{checklist.length} รายการ
+                </span>
+              </div>
             </div>
 
             {checklist.length > 0 && (
@@ -694,6 +790,8 @@ export function WorkflowStepDrawer({
                 checklist.map((item, idx) => {
                   const isEditingThis = editingCheckId === item.id;
                   const isAttachingThis = attachingCheckId === item.id;
+                  const isTimingThis = timingCheckId === item.id;
+                  const itemDurationLabel = formatChecklistItemDuration(item);
                   const attachments = item.attachments || [];
                   const isDropTarget =
                     dragOverCheckIndex === idx &&
@@ -703,7 +801,7 @@ export function WorkflowStepDrawer({
                   return (
                     <div
                       key={item.id}
-                      draggable={!isEditingThis}
+                      draggable={!isEditingThis && !isTimingThis && !isAttachingThis}
                       onDragStart={(e) => {
                         setDraggedCheckIndex(idx);
                         e.dataTransfer.effectAllowed = "move";
@@ -837,6 +935,19 @@ export function WorkflowStepDrawer({
                               </button>
                               <button
                                 type="button"
+                                onClick={() => handleToggleTimingPanel(item.id)}
+                                title="กำหนดระยะเวลาดำเนินการ (จำนวนวัน / ช่วงวันที่)"
+                                aria-label={`กำหนดระยะเวลารายการ ${item.text}`}
+                                className={`rounded px-1.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                                  isTimingThis || itemDurationLabel
+                                    ? "bg-teal-50 text-teal-700 font-bold hover:bg-teal-100"
+                                    : "text-slate-500 hover:bg-teal-50 hover:text-teal-700"
+                                }`}
+                              >
+                                ⏱{item.durationDays ? ` ${item.durationDays}ว.` : ""}
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleToggleAttachPanel(item.id)}
                                 title="แนบไฟล์หรือลิงก์ Google Drive"
                                 aria-label={`แนบเอกสารรายการ ${item.text}`}
@@ -874,6 +985,135 @@ export function WorkflowStepDrawer({
                           </>
                         )}
                       </div>
+
+                      {/* Duration Summary Chip */}
+                      {itemDurationLabel && !isTimingThis && (
+                        <div className="mt-1 ml-6 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleTimingPanel(item.id)}
+                            className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50/80 px-2 py-0.5 text-[10px] font-bold text-teal-800 hover:bg-teal-100 cursor-pointer"
+                            title="คลิกเพื่อแก้ไขระยะเวลารายการย่อย"
+                          >
+                            {itemDurationLabel}
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Inline Duration Editor Panel */}
+                      {isTimingThis && (() => {
+                        const sMs = item.startDate
+                          ? parseIsoDateToUtcMs(item.startDate)
+                          : null;
+                        const eMs = item.endDate
+                          ? parseIsoDateToUtcMs(item.endDate)
+                          : null;
+                        const invalidRange =
+                          sMs !== null && eMs !== null && eMs < sMs;
+
+                        return (
+                          <div className="mt-2 ml-6 rounded-lg border border-teal-200 bg-teal-50/50 p-2.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-teal-900">
+                                ⏱ ระยะเวลารายการย่อย
+                              </span>
+                              <div className="flex items-center gap-2">
+                                {itemDurationLabel && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleClearChecklistTiming(item.id)
+                                    }
+                                    className="text-[10.5px] font-semibold text-slate-500 hover:text-red-600 cursor-pointer"
+                                  >
+                                    ล้างเวลา
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setTimingCheckId(null)}
+                                  className="text-[10.5px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                                >
+                                  ปิด
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                              <div>
+                                <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
+                                  จำนวนวัน (หลัก)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={999}
+                                  value={item.durationDays ?? ""}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.trim();
+                                    const val = raw ? Number(raw) : undefined;
+                                    handleUpdateChecklistTiming(item.id, {
+                                      durationDays:
+                                        val &&
+                                        Number.isInteger(val) &&
+                                        val >= 1 &&
+                                        val <= 999
+                                          ? val
+                                          : undefined,
+                                    });
+                                  }}
+                                  placeholder="เช่น 7"
+                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono focus:border-teal-600 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
+                                  วันเริ่มต้น (ไม่บังคับ)
+                                </label>
+                                <input
+                                  type="date"
+                                  value={item.startDate || ""}
+                                  onChange={(e) =>
+                                    handleUpdateChecklistTiming(item.id, {
+                                      startDate: e.target.value,
+                                    })
+                                  }
+                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono focus:border-teal-600 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
+                                  วันสิ้นสุด (ไม่บังคับ)
+                                </label>
+                                <input
+                                  type="date"
+                                  value={item.endDate || ""}
+                                  onChange={(e) =>
+                                    handleUpdateChecklistTiming(item.id, {
+                                      endDate: e.target.value,
+                                    })
+                                  }
+                                  className={`w-full rounded border bg-white px-2 py-1 text-[11px] font-mono focus:outline-none ${
+                                    invalidRange
+                                      ? "border-red-400 focus:border-red-500"
+                                      : "border-slate-300 focus:border-teal-600"
+                                  }`}
+                                />
+                              </div>
+                            </div>
+
+                            {invalidRange ? (
+                              <p className="text-[10px] font-semibold text-red-600">
+                                ⚠️ วันสิ้นสุดต้องไม่ก่อนวันเริ่มต้น
+                              </p>
+                            ) : (
+                              <p className="text-[10px] text-slate-500">
+                                หากกรอกทั้งวันเริ่มและวันจบ ระบบจะคำนวณจำนวนวันให้อัตโนมัติและรวมขึ้นหัวระยะทันที
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Attachment Chips */}
                       {attachments.length > 0 && (
@@ -1055,7 +1295,7 @@ export function WorkflowStepDrawer({
               )}
             </div>
 
-            <div className="flex gap-2 pt-1">
+            <div className="flex gap-1.5 pt-1">
               <input
                 type="text"
                 value={newCheckItem}
@@ -1068,12 +1308,29 @@ export function WorkflowStepDrawer({
                 }}
                 maxLength={200}
                 placeholder="เพิ่มรายการย่อยใหม่..."
-                className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#2386D3] focus:outline-none"
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#2386D3] focus:outline-none"
+              />
+              <input
+                type="number"
+                min={1}
+                max={999}
+                value={newCheckDays}
+                onChange={(e) => setNewCheckDays(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddChecklistItem();
+                  }
+                }}
+                placeholder="วัน"
+                title="จำนวนวัน (ไม่บังคับ)"
+                aria-label="จำนวนวันของรายการย่อยใหม่"
+                className="w-16 shrink-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-xs font-mono focus:border-teal-600 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleAddChecklistItem}
-                className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-700"
+                className="shrink-0 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-700 cursor-pointer"
               >
                 + เพิ่ม
               </button>

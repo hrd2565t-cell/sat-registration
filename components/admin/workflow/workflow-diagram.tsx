@@ -5,7 +5,9 @@ import { useMemo, useRef, useState } from "react";
 import {
   WORKFLOW_PHASES,
   WORKFLOW_STATUS_META,
+  computeStepChecklistRollup,
   countStepAttachments,
+  formatChecklistItemDuration,
   formatThaiShortDate,
   isStepOverdue,
   resolvePhaseDurationDisplay,
@@ -132,9 +134,11 @@ const STATUS_HEX: Record<
 
 function estimateSubNodeHeight(item: WorkflowChecklistItem): number {
   const hasAttachments = Boolean(item.attachments && item.attachments.length > 0);
+  const hasDuration = Boolean(formatChecklistItemDuration(item));
   const longText = item.text.length > 30;
   let h = 44;
   if (longText) h += 16;
+  if (hasDuration) h += 20;
   if (hasAttachments) h += 28;
   return h;
 }
@@ -670,7 +674,11 @@ function buildExportSvgString(
 
     const dur = phaseDurationMap.get(p.meta.id);
     if (dur?.hasSchedule) {
-      const durFull = `📅 ${dur.primaryText}${dur.durationText ? ` (${dur.durationText})` : ""}${dur.statusBadge ? ` · ${dur.statusBadge}` : ""}`;
+      const rollupNote =
+        dur.source === "manual" && dur.rollupSummaryText
+          ? ` · ${dur.rollupSummaryText}`
+          : "";
+      const durFull = `📅 ${dur.primaryText}${dur.durationText ? ` (${dur.durationText})` : ""}${dur.statusBadge ? ` · ${dur.statusBadge}` : ""}${rollupNote}`;
       const durMaxChars = Math.max(20, Math.floor((p.w - 28) / 5.8));
       const durDisplay =
         durFull.length > durMaxChars
@@ -721,6 +729,7 @@ function buildExportSvgString(
     const metric = liveMetricMap.get(node.step.id);
     const doneChk = node.step.checklist.filter((c) => c.done).length;
     const attachCount = countStepAttachments(node.step);
+    const stepRollup = computeStepChecklistRollup(node.step);
 
     parts.push(
       `<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${node.h}" rx="12" fill="${st.fill}" stroke="${st.stroke}" stroke-width="2"/>`
@@ -769,6 +778,7 @@ function buildExportSvgString(
       )}</text>`
     );
     const rightSummary = [
+      stepRollup.totalDays > 0 ? `${stepRollup.totalDays} วัน` : "",
       attachCount > 0 ? `แนบ ${attachCount}` : "",
       node.step.checklist.length > 0
         ? `ย่อย ${doneChk}/${node.step.checklist.length}`
@@ -802,6 +812,14 @@ function buildExportSvgString(
         )}</text>`
       );
     });
+    const subDurText = formatChecklistItemDuration(sub.item);
+    if (subDurText) {
+      parts.push(
+        `<text x="${sub.x + 12}" y="${sub.y + sub.h - 10}" fill="#0f766e" font-size="9.5" font-weight="700">${escapeXml(
+          subDurText
+        )}</text>`
+      );
+    }
   }
 
   parts.push("</g>");
@@ -1179,14 +1197,14 @@ export function WorkflowDiagram({
                       </span>
                     </div>
 
-                    <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <div className="mt-1.5 flex items-center justify-between gap-1.5">
                       <button
                         type="button"
                         onClick={() => onEditPhaseSchedule?.(p.meta.id)}
                         title="คลิกเพื่อกำหนดหรือแก้ไขระยะเวลาของระยะนี้"
                         className={
                           duration?.hasSchedule
-                            ? `inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold transition hover:brightness-95 cursor-pointer ${durationToneClass}`
+                            ? `inline-flex min-w-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold transition hover:brightness-95 cursor-pointer ${durationToneClass}`
                             : "inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 bg-white/80 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-500 transition hover:border-[#2386D3] hover:text-[#16265E] cursor-pointer"
                         }
                       >
@@ -1209,6 +1227,20 @@ export function WorkflowDiagram({
                           <span>+ กำหนดระยะเวลาของระยะนี้</span>
                         )}
                       </button>
+
+                      {duration?.source === "manual" && duration.rollupSummaryText && (
+                        <span
+                          title="ผลรวมระยะเวลาจากรายการย่อยทั้งหมดในระยะนี้"
+                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                            duration.isRollupExceedingManual
+                              ? "border-amber-300 bg-amber-50 text-amber-800"
+                              : "border-slate-200 bg-white/90 text-slate-600"
+                          }`}
+                        >
+                          {duration.isRollupExceedingManual ? "⚠️ " : "⏱ "}
+                          {duration.rollupSummaryText}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1382,6 +1414,7 @@ export function WorkflowDiagram({
               const overdue = isStepOverdue(step);
               const doneChecklist = step.checklist.filter((c) => c.done).length;
               const attachCount = countStepAttachments(step);
+              const stepRollup = computeStepChecklistRollup(step);
               const isExpanded = expandedStepIds.has(step.id);
               const hasChecklist = step.checklist.length > 0;
 
@@ -1457,6 +1490,14 @@ export function WorkflowDiagram({
                         {step.assignee || "ยังไม่ระบุผู้รับผิดชอบ"}
                       </span>
                       <div className="flex shrink-0 items-center gap-1.5 font-bold">
+                        {stepRollup.totalDays > 0 && (
+                          <span
+                            className="text-teal-700"
+                            title={stepRollup.displayText}
+                          >
+                            ⏱ {stepRollup.totalDays}ว.
+                          </span>
+                        )}
                         {attachCount > 0 && (
                           <span className="text-[#2386D3]">
                             📎 {attachCount}
@@ -1517,6 +1558,7 @@ export function WorkflowDiagram({
               .flat()
               .map((sub) => {
                 const atts = sub.item.attachments || [];
+                const subDuration = formatChecklistItemDuration(sub.item);
                 return (
                   <div
                     key={`${sub.parentStep.id}-${sub.item.id}`}
@@ -1554,6 +1596,12 @@ export function WorkflowDiagram({
                         {sub.index + 1}. {sub.item.text}
                       </span>
                     </div>
+
+                    {subDuration && (
+                      <div className="mt-0.5 ml-5 text-[9.5px] font-bold text-teal-700 truncate">
+                        {subDuration}
+                      </div>
+                    )}
 
                     {atts.length > 0 && (
                       <div className="mt-1 ml-5 flex items-center gap-1 overflow-hidden">

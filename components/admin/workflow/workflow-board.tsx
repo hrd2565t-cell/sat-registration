@@ -10,6 +10,7 @@ import {
   WORKFLOW_STATUS_META,
   collectWorkflowFilePaths,
   computeLiveMetricForStep,
+  computeStepChecklistRollup,
   computeWorkflowSummary,
   countStepAttachments,
   formatThaiShortDate,
@@ -116,6 +117,16 @@ export function WorkflowBoard() {
     () => Array.from(phaseDurationMap.values()).some((d) => d.hasSchedule),
     [phaseDurationMap]
   );
+
+  const totalProjectRollupDays = useMemo(() => {
+    let total = 0;
+    for (const d of phaseDurationMap.values()) {
+      if (d.durationDays && d.durationDays > 0) {
+        total += d.durationDays;
+      }
+    }
+    return total;
+  }, [phaseDurationMap]);
 
   const liveMetricMap = useMemo(() => {
     const map = new Map<string, WorkflowLiveMetricDisplay>();
@@ -557,13 +568,23 @@ export function WorkflowBoard() {
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3 print:hidden">
         {/* Progress Summary */}
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold text-slate-600">
               ความคืบหน้าโครงการรวม (พ.ศ. {activeYearBE})
             </span>
-            <span className="text-xl font-extrabold text-[#16265E]">
-              {summary.percent}%
-            </span>
+            <div className="flex items-center gap-2">
+              {totalProjectRollupDays > 0 && (
+                <span
+                  title="ผลรวมจำนวนวันของระยะที่มีกำหนดการทั้งหมด"
+                  className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10.5px] font-bold text-teal-800"
+                >
+                  ⏱ {totalProjectRollupDays} วัน
+                </span>
+              )}
+              <span className="text-xl font-extrabold text-[#16265E]">
+                {summary.percent}%
+              </span>
+            </div>
           </div>
           <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
             <div
@@ -774,6 +795,21 @@ export function WorkflowBoard() {
                         )}
                       </button>
 
+                      {phaseDuration?.source === "manual" &&
+                        phaseDuration.rollupSummaryText && (
+                          <span
+                            title="ผลรวมระยะเวลาจากรายการย่อยทั้งหมดในระยะนี้"
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                              phaseDuration.isRollupExceedingManual
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : "border-slate-200 bg-white text-slate-600"
+                            }`}
+                          >
+                            {phaseDuration.isRollupExceedingManual ? "⚠️ " : "⏱ "}
+                            {phaseDuration.rollupSummaryText}
+                          </span>
+                        )}
+
                       <div className="text-right">
                         <span className="text-xs font-extrabold text-slate-800">
                           เสร็จแล้ว {stats.completed}/{stats.total} ขั้น
@@ -801,6 +837,7 @@ export function WorkflowBoard() {
                             (c) => c.done
                           ).length;
                           const attachCount = countStepAttachments(step);
+                          const stepRollup = computeStepChecklistRollup(step);
                           const isLastInPhase =
                             stepIdx === phaseSteps.length - 1;
 
@@ -883,6 +920,14 @@ export function WorkflowBoard() {
                                       {step.assignee || "ยังไม่ระบุผู้รับผิดชอบ"}
                                     </span>
                                     <div className="flex shrink-0 items-center gap-2 font-bold">
+                                      {stepRollup.totalDays > 0 && (
+                                        <span
+                                          className="text-teal-700"
+                                          title={stepRollup.displayText}
+                                        >
+                                          ⏱ {stepRollup.totalDays}ว.
+                                        </span>
+                                      )}
                                       {attachCount > 0 && (
                                         <span
                                           className="text-[#2386D3]"
@@ -1116,13 +1161,20 @@ export function WorkflowBoard() {
                           )}
                         </td>
                         <td className="px-3 py-2.5 text-center font-bold text-slate-700">
-                          {step.checklist.length > 0
-                            ? `${doneChecklist}/${step.checklist.length}`
-                            : "-"}
-                          {countStepAttachments(step) > 0 && (
-                            <span className="ml-1.5 text-[10px] text-[#2386D3]">
-                              📎{countStepAttachments(step)}
-                            </span>
+                          <div>
+                            {step.checklist.length > 0
+                              ? `${doneChecklist}/${step.checklist.length}`
+                              : "-"}
+                            {countStepAttachments(step) > 0 && (
+                              <span className="ml-1.5 text-[10px] text-[#2386D3]">
+                                📎{countStepAttachments(step)}
+                              </span>
+                            )}
+                          </div>
+                          {computeStepChecklistRollup(step).totalDays > 0 && (
+                            <div className="mt-0.5 text-[10px] font-bold text-teal-700">
+                              ⏱ {computeStepChecklistRollup(step).totalDays} วัน
+                            </div>
                           )}
                         </td>
                         <td className="px-3 py-2.5 text-[11px]">
@@ -1293,6 +1345,9 @@ export function WorkflowBoard() {
                     {step.checklist.length > 0
                       ? `${doneChecklist}/${step.checklist.length}`
                       : "-"}
+                    {computeStepChecklistRollup(step).totalDays > 0
+                      ? ` (${computeStepChecklistRollup(step).totalDays} วัน)`
+                      : ""}
                     {countStepAttachments(step) > 0
                       ? ` (แนบ ${countStepAttachments(step)})`
                       : ""}

@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   WORKFLOW_PHASES,
+  calculateInclusiveDays,
+  computePhaseChecklistRollup,
   parseIsoDateToUtcMs,
   resolvePhaseDurationDisplay,
   type WorkflowPhaseId,
@@ -214,10 +216,18 @@ function WorkflowPhaseScheduleDialogContent({
           {WORKFLOW_PHASES.map((meta) => {
             const d = drafts[meta.id];
             const phaseSteps = steps.filter((s) => s.phase === meta.id);
+            const rollup = computePhaseChecklistRollup(phaseSteps);
             const startMs = d.startDate ? parseIsoDateToUtcMs(d.startDate) : null;
             const endMs = d.endDate ? parseIsoDateToUtcMs(d.endDate) : null;
             const isInvalidRange =
               startMs !== null && endMs !== null && endMs < startMs;
+            const manualSpanDays =
+              d.startDate && d.endDate
+                ? calculateInclusiveDays(d.startDate, d.endDate)
+                : null;
+            const isRollupExceeding = Boolean(
+              manualSpanDays && rollup.totalDays > manualSpanDays
+            );
             const preview = resolvePhaseDurationDisplay(
               {
                 startDate: d.startDate || undefined,
@@ -284,6 +294,29 @@ function WorkflowPhaseScheduleDialogContent({
                     )}
                   </div>
                 </div>
+
+                {rollup.datedItemCount > 0 && (
+                  <div
+                    className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                      isRollupExceeding
+                        ? "border-amber-200 bg-amber-50 text-amber-900"
+                        : "border-teal-200 bg-teal-50/70 text-teal-900"
+                    }`}
+                  >
+                    <span>
+                      <strong>⏱ ผลรวมจากรายการย่อย:</strong>{" "}
+                      {rollup.displayText} ({rollup.datedItemCount}/
+                      {rollup.totalItemCount} รายการ)
+                    </span>
+                    <span className="text-[10px] opacity-85">
+                      {isRollupExceeding
+                        ? `⚠️ เกินกรอบที่ตั้งไว้ (${manualSpanDays} วัน)`
+                        : !d.startDate && !d.endDate && !d.label.trim()
+                          ? "หากเว้นว่างด้านล่าง ระบบจะแสดงผลรวมนี้อัตโนมัติ"
+                          : "ใช้เทียบกับกรอบระยะที่ตั้งไว้"}
+                    </span>
+                  </div>
+                )}
 
                 <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
                   <div className="sm:col-span-3">

@@ -41,6 +41,9 @@ export interface WorkflowChecklistItem {
   id: string;
   text: string;
   done: boolean;
+  durationDays?: number; // จำนวนวันดำเนินการ (1..999)
+  startDate?: string; // YYYY-MM-DD (optional)
+  endDate?: string; // YYYY-MM-DD (optional)
   attachments?: WorkflowAttachment[];
 }
 
@@ -80,11 +83,25 @@ export type WorkflowPhaseScheduleMap = Partial<
   Record<WorkflowPhaseId, WorkflowPhaseSchedule>
 >;
 
+export interface ChecklistRollupSummary {
+  totalDays: number;
+  datedItemCount: number;
+  totalItemCount: number;
+  earliestStartDate?: string;
+  latestEndDate?: string;
+  calendarSpanDays: number | null;
+  displayText: string;
+}
+
 export interface PhaseDurationDisplay {
   hasSchedule: boolean;
+  source: "manual" | "rollup" | "none";
   primaryText: string;
   durationDays: number | null;
   durationText: string;
+  rollupDays: number | null;
+  rollupSummaryText: string;
+  isRollupExceedingManual: boolean;
   statusBadge: string;
   tone: "completed" | "overdue" | "active" | "upcoming" | "neutral";
 }
@@ -757,11 +774,29 @@ function normalizeStep(raw: unknown, fallbackIndex: number): WorkflowStep | null
     const c = item as Partial<WorkflowChecklistItem>;
     const text = String(c.text ?? "").trim().slice(0, 200);
     if (!text) continue;
+    const rawStart =
+      typeof c.startDate === "string" ? c.startDate.trim() : "";
+    const rawEnd =
+      typeof c.endDate === "string" ? c.endDate.trim() : "";
+    const itemStartDate =
+      rawStart && parseIsoDateToUtcMs(rawStart) !== null ? rawStart : undefined;
+    const itemEndDate =
+      rawEnd && parseIsoDateToUtcMs(rawEnd) !== null ? rawEnd : undefined;
+    const rawDays =
+      typeof c.durationDays === "number" &&
+      Number.isInteger(c.durationDays) &&
+      c.durationDays >= 1 &&
+      c.durationDays <= 999
+        ? c.durationDays
+        : undefined;
     const attachments = normalizeAttachments(c.attachments);
     checklist.push({
       id: String(c.id || `chk-${fallbackIndex}-${i + 1}`).slice(0, 64),
       text,
       done: Boolean(c.done),
+      ...(rawDays !== undefined ? { durationDays: rawDays } : {}),
+      ...(itemStartDate ? { startDate: itemStartDate } : {}),
+      ...(itemEndDate ? { endDate: itemEndDate } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     });
   }
@@ -1383,115 +1418,279 @@ export function formatThaiDateRange(
   return "";
 }
 
-export function resolvePhaseDurationDisplay(
-  schedule: WorkflowPhaseSchedule | undefined,
-  phaseSteps: Pick<WorkflowStep, "status">[],
-  todayIso?: string
-): PhaseDurationDisplay {
-  const label = schedule?.label?.trim() || "";
-  const dateRangeText = formatThaiDateRange(
-    schedule?.startDate,
-    schedule?.endDate
-  );
-  const durationDays = calculateInclusiveDays(
-    schedule?.startDate,
-    schedule?.endDate
+export function getChecklistItemEffectiveDays(
+  item: Pick<WorkflowChecklistItem, "durationDays" | "startDate" | "endDate">
+): number | null {
+  if (item.startDate && item.endDate) {
+    const span = calculateInclusiveDays(item.startDate, item.endDate);
+    if (span !== null) return span;
+  }
+  if (
+    typeof item.durationDays === "number" &&
+    Number.isInteger(item.durationDays) &&
+    item.durationDays >= 1 &&
+    item.durationDays <= 999
+  ) {
+    return item.durationDays;
+  }
+  return null;
+}
+
+export function formatChecklistItemDuration(
+  item: Pick<WorkflowChecklistItem, "durationDays" | "startDate" | "endDate">
+): string {
+  const days = getChecklistItemEffectiveDays(item);
+  const dateRange = formatThaiDateRange(item.startDate, item.endDate);
+  const hasBothValidDates = Boolean(
+    item.startDate &&
+      item.endDate &&
+      calculateInclusiveDays(item.startDate, item.endDate) !== null
   );
 
-  const primaryText =
-    label && dateRangeText
-      ? `${label} (${dateRangeText})`
-      : label || dateRangeText;
+  if (hasBothValidDates && days !== null) {
+    return `📅 ${dateRange} (${days} วัน)`;
+  }
+  if (dateRange && days !== null) {
+    return `📅 ${dateRange} · ${days} วัน`;
+  }
+  if (days !== null) {
+    return `⏱ ${days} วัน`;
+  }
+  if (dateRange) {
+    return `📅 ${dateRange}`;
+  }
+  return "";
+}
 
-  if (!primaryText) {
-    return {
-      hasSchedule: false,
-      primaryText: "",
-      durationDays: null,
-      durationText: "",
-      statusBadge: "",
-      tone: "neutral",
-    };
+export function computeChecklistRollup(
+  items: WorkflowChecklistItem[]
+): ChecklistRollupSummary {
+  let totalDays = 0;
+  let datedItemCount = 0;
+  let earliestMs: number | null = null;
+  let earliestStartDate: string | undefined;
+  let latestMs: number | null = null;
+  let latestEndDate: string | undefined;
+
+  for (const item of items) {
+    const effectiveDays = getChecklistItemEffectiveDays(item);
+    const sMs = item.startDate ? parseIsoDateToUtcMs(item.startDate) : null;
+    const eMs = item.endDate ? parseIsoDateToUtcMs(item.endDate) : null;
+
+    if (effectiveDays !== null) {
+      totalDays += effectiveDays;
+    }
+    if (effectiveDays !== null || sMs !== null || eMs !== null) {
+      datedItemCount += 1;
+    }
+
+    const startCandidateMs = sMs ?? eMs;
+    const startCandidateStr = sMs !== null ? item.startDate : eMs !== null ? item.endDate : undefined;
+    if (startCandidateMs !== null && startCandidateStr) {
+      if (earliestMs === null || startCandidateMs < earliestMs) {
+        earliestMs = startCandidateMs;
+        earliestStartDate = startCandidateStr;
+      }
+    }
+
+    const endCandidateMs = eMs ?? sMs;
+    const endCandidateStr = eMs !== null ? item.endDate : sMs !== null ? item.startDate : undefined;
+    if (endCandidateMs !== null && endCandidateStr) {
+      if (latestMs === null || endCandidateMs > latestMs) {
+        latestMs = endCandidateMs;
+        latestEndDate = endCandidateStr;
+      }
+    }
   }
 
-  const durationText = durationDays ? `${durationDays} วัน` : "";
-  const startMs = schedule?.startDate
-    ? parseIsoDateToUtcMs(schedule.startDate)
-    : null;
-  const endMs = schedule?.endDate
-    ? parseIsoDateToUtcMs(schedule.endDate)
-    : null;
-  const resolvedToday = todayIso?.trim() || getTodayBangkokIsoDate();
-  const todayMs = parseIsoDateToUtcMs(resolvedToday) ?? parseIsoDateToUtcMs(getTodayBangkokIsoDate())!;
+  const calendarSpanDays = calculateInclusiveDays(
+    earliestStartDate,
+    latestEndDate
+  );
 
-  const allCompleted =
-    phaseSteps.length > 0 &&
-    phaseSteps.every((s) => s.status === "completed");
+  let displayText = "";
+  if (earliestStartDate || latestEndDate) {
+    const range = formatThaiDateRange(earliestStartDate, latestEndDate);
+    if (totalDays > 0) {
+      displayText =
+        calendarSpanDays !== null && calendarSpanDays === totalDays
+          ? `${range} (${totalDays} วัน)`
+          : `${range} (รวมย่อย ${totalDays} วัน)`;
+    } else {
+      displayText = range;
+    }
+  } else if (totalDays > 0) {
+    displayText = `รวม ${totalDays} วัน`;
+  }
 
+  return {
+    totalDays,
+    datedItemCount,
+    totalItemCount: items.length,
+    ...(earliestStartDate ? { earliestStartDate } : {}),
+    ...(latestEndDate ? { latestEndDate } : {}),
+    calendarSpanDays,
+    displayText,
+  };
+}
+
+export function computeStepChecklistRollup(
+  step: Pick<WorkflowStep, "checklist">
+): ChecklistRollupSummary {
+  return computeChecklistRollup(step.checklist || []);
+}
+
+export function computePhaseChecklistRollup(
+  phaseSteps: Pick<WorkflowStep, "checklist">[]
+): ChecklistRollupSummary {
+  const combined: WorkflowChecklistItem[] = [];
+  for (const step of phaseSteps) {
+    if (Array.isArray(step.checklist)) {
+      combined.push(...step.checklist);
+    }
+  }
+  return computeChecklistRollup(combined);
+}
+
+function resolveDateRangeStatus(
+  startDate: string | undefined,
+  endDate: string | undefined,
+  allCompleted: boolean,
+  todayIso: string | undefined,
+  fallbackBadge: string,
+  fallbackTone: PhaseDurationDisplay["tone"]
+): { statusBadge: string; tone: PhaseDurationDisplay["tone"] } {
   if (allCompleted) {
-    return {
-      hasSchedule: true,
-      primaryText,
-      durationDays,
-      durationText,
-      statusBadge: "เสร็จครบแล้ว",
-      tone: "completed",
-    };
+    return { statusBadge: "เสร็จครบแล้ว", tone: "completed" };
   }
+
+  const startMs = startDate ? parseIsoDateToUtcMs(startDate) : null;
+  const endMs = endDate ? parseIsoDateToUtcMs(endDate) : null;
+  const resolvedToday = todayIso?.trim() || getTodayBangkokIsoDate();
+  const todayMs =
+    parseIsoDateToUtcMs(resolvedToday) ??
+    parseIsoDateToUtcMs(getTodayBangkokIsoDate())!;
 
   if (endMs !== null && todayMs > endMs) {
     const overdueDays = Math.round((todayMs - endMs) / DAY_MS);
-    return {
-      hasSchedule: true,
-      primaryText,
-      durationDays,
-      durationText,
-      statusBadge: `เลยกำหนด ${overdueDays} วัน`,
-      tone: "overdue",
-    };
+    return { statusBadge: `เลยกำหนด ${overdueDays} วัน`, tone: "overdue" };
   }
-
   if (startMs !== null && todayMs < startMs) {
     const daysUntil = Math.round((startMs - todayMs) / DAY_MS);
-    return {
-      hasSchedule: true,
-      primaryText,
-      durationDays,
-      durationText,
-      statusBadge: `เริ่มใน ${daysUntil} วัน`,
-      tone: "upcoming",
-    };
+    return { statusBadge: `เริ่มใน ${daysUntil} วัน`, tone: "upcoming" };
   }
-
   if (endMs !== null && todayMs <= endMs) {
     const remainingDays = Math.round((endMs - todayMs) / DAY_MS);
     return {
-      hasSchedule: true,
-      primaryText,
-      durationDays,
-      durationText,
       statusBadge:
         remainingDays === 0 ? "ครบกำหนดวันนี้" : `เหลือ ${remainingDays} วัน`,
       tone: "active",
     };
   }
-
   if (startMs !== null) {
+    return { statusBadge: "กำลังดำเนินการ", tone: "active" };
+  }
+
+  return { statusBadge: fallbackBadge, tone: fallbackTone };
+}
+
+export function resolvePhaseDurationDisplay(
+  schedule: WorkflowPhaseSchedule | undefined,
+  phaseSteps: (Pick<WorkflowStep, "status"> & {
+    checklist?: WorkflowChecklistItem[];
+  })[],
+  todayIso?: string
+): PhaseDurationDisplay {
+  const rollup = computePhaseChecklistRollup(
+    phaseSteps.map((s) => ({ checklist: s.checklist || [] }))
+  );
+  const rollupDays =
+    rollup.totalDays > 0 ? rollup.totalDays : rollup.calendarSpanDays;
+  const rollupSummaryText = rollupDays ? `ย่อยรวม ${rollupDays} วัน` : "";
+
+  const label = schedule?.label?.trim() || "";
+  const dateRangeText = formatThaiDateRange(
+    schedule?.startDate,
+    schedule?.endDate
+  );
+  const manualDurationDays = calculateInclusiveDays(
+    schedule?.startDate,
+    schedule?.endDate
+  );
+
+  const manualPrimaryText =
+    label && dateRangeText
+      ? `${label} (${dateRangeText})`
+      : label || dateRangeText;
+
+  const allCompleted =
+    phaseSteps.length > 0 &&
+    phaseSteps.every((s) => s.status === "completed");
+
+  if (manualPrimaryText) {
+    const durationText = manualDurationDays ? `${manualDurationDays} วัน` : "";
+    const { statusBadge, tone } = resolveDateRangeStatus(
+      schedule?.startDate,
+      schedule?.endDate,
+      allCompleted,
+      todayIso,
+      "",
+      "neutral"
+    );
     return {
       hasSchedule: true,
-      primaryText,
-      durationDays,
+      source: "manual",
+      primaryText: manualPrimaryText,
+      durationDays: manualDurationDays,
       durationText,
-      statusBadge: "กำลังดำเนินการ",
-      tone: "active",
+      rollupDays,
+      rollupSummaryText,
+      isRollupExceedingManual: Boolean(
+        manualDurationDays && rollupDays && rollupDays > manualDurationDays
+      ),
+      statusBadge,
+      tone,
+    };
+  }
+
+  if (rollup.datedItemCount > 0) {
+    const rangeText = formatThaiDateRange(
+      rollup.earliestStartDate,
+      rollup.latestEndDate
+    );
+    const rollupPrimary = rangeText || "รวมจากรายการย่อย";
+    const durationText = rollupDays ? `${rollupDays} วัน` : "";
+    const { statusBadge, tone } = resolveDateRangeStatus(
+      rollup.earliestStartDate,
+      rollup.latestEndDate,
+      allCompleted,
+      todayIso,
+      "คำนวณอัตโนมัติ",
+      "active"
+    );
+    return {
+      hasSchedule: true,
+      source: "rollup",
+      primaryText: rollupPrimary,
+      durationDays: rollupDays,
+      durationText,
+      rollupDays,
+      rollupSummaryText,
+      isRollupExceedingManual: false,
+      statusBadge,
+      tone,
     };
   }
 
   return {
-    hasSchedule: true,
-    primaryText,
-    durationDays,
-    durationText,
+    hasSchedule: false,
+    source: "none",
+    primaryText: "",
+    durationDays: null,
+    durationText: "",
+    rollupDays: null,
+    rollupSummaryText: "",
+    isRollupExceedingManual: false,
     statusBadge: "",
     tone: "neutral",
   };
