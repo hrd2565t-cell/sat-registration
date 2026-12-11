@@ -8,9 +8,13 @@ import {
   countStepAttachments,
   formatThaiShortDate,
   isStepOverdue,
+  resolvePhaseDurationDisplay,
+  type PhaseDurationDisplay,
   type WorkflowChecklistItem,
   type WorkflowLiveMetricDisplay,
+  type WorkflowPhaseId,
   type WorkflowPhaseMeta,
+  type WorkflowPhaseScheduleMap,
   type WorkflowStep,
   type WorkflowStepStatus,
 } from "@/lib/workflow";
@@ -21,6 +25,8 @@ interface WorkflowDiagramProps {
   steps: WorkflowStep[];
   fiscalYearBE: string;
   liveMetricMap: Map<string, WorkflowLiveMetricDisplay>;
+  phaseSchedules?: WorkflowPhaseScheduleMap;
+  onEditPhaseSchedule?: (phaseId: WorkflowPhaseId) => void;
   onSelectStep: (stepId: string) => void;
   onQuickStatusCycle: (e: React.MouseEvent, step: WorkflowStep) => Promise<void>;
   onToggleChecklistDone: (
@@ -174,7 +180,7 @@ function computeDiagramLayout(
     const STEP_GAP_X = 56;
     const PHASE_GAP_X = 64;
     const PHASE_PAD_X = 20;
-    const PHASE_HEADER_H = 54;
+    const PHASE_HEADER_H = 70;
     const ARC_LANE_H = totalCustomArcsCount > 0 ? Math.min(110, 44 + totalCustomArcsCount * 22) : 14;
     const PHASE_TOP = 16;
     const NODE_TOP_Y = PHASE_TOP + PHASE_HEADER_H + ARC_LANE_H;
@@ -376,7 +382,7 @@ function computeDiagramLayout(
   const STEP_GAP_Y = 46;
   const PHASE_GAP_Y = 56;
   const PHASE_PAD_Y = 18;
-  const PHASE_HEADER_H = 50;
+  const PHASE_HEADER_H = 66;
   const SUB_W = 290;
   const SUB_GAP_Y = 10;
   const arcLaneLeft =
@@ -598,7 +604,8 @@ function wrapTextLines(text: string, maxChars: number, maxLines: number): string
 function buildExportSvgString(
   layout: DiagramLayout,
   fiscalYearBE: string,
-  liveMetricMap: Map<string, WorkflowLiveMetricDisplay>
+  liveMetricMap: Map<string, WorkflowLiveMetricDisplay>,
+  phaseDurationMap: Map<WorkflowPhaseId, PhaseDurationDisplay>
 ): { svg: string; width: number; height: number } {
   const HEADER_H = 86;
   const FOOTER_H = 36;
@@ -648,18 +655,43 @@ function buildExportSvgString(
       `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="${accent.bg}" stroke="${accent.border}" stroke-width="1.5"/>`
     );
     parts.push(
-      `<rect x="${p.x + 12}" y="${p.y + 12}" width="64" height="22" rx="6" fill="${accent.badge}"/>`
+      `<rect x="${p.x + 12}" y="${p.y + 10}" width="64" height="22" rx="6" fill="${accent.badge}"/>`
     );
     parts.push(
-      `<text x="${p.x + 44}" y="${p.y + 27}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${escapeXml(
+      `<text x="${p.x + 44}" y="${p.y + 25}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${escapeXml(
         p.meta.shortTitle
       )}</text>`
     );
     parts.push(
-      `<text x="${p.x + 86}" y="${p.y + 27}" fill="#0f172a" font-size="13" font-weight="700">${escapeXml(
+      `<text x="${p.x + 86}" y="${p.y + 25}" fill="#0f172a" font-size="13" font-weight="700">${escapeXml(
         headerDisplay
       )}</text>`
     );
+
+    const dur = phaseDurationMap.get(p.meta.id);
+    if (dur?.hasSchedule) {
+      const durFull = `📅 ${dur.primaryText}${dur.durationText ? ` (${dur.durationText})` : ""}${dur.statusBadge ? ` · ${dur.statusBadge}` : ""}`;
+      const durMaxChars = Math.max(20, Math.floor((p.w - 28) / 5.8));
+      const durDisplay =
+        durFull.length > durMaxChars
+          ? `${durFull.slice(0, durMaxChars - 1)}…`
+          : durFull;
+      const durColor =
+        dur.tone === "completed"
+          ? "#047857"
+          : dur.tone === "overdue"
+            ? "#b91c1c"
+            : dur.tone === "active"
+              ? "#1d4ed8"
+              : dur.tone === "upcoming"
+                ? "#b45309"
+                : "#475569";
+      parts.push(
+        `<text x="${p.x + 14}" y="${p.y + 49}" fill="${durColor}" font-size="10.5" font-weight="700">${escapeXml(
+          durDisplay
+        )}</text>`
+      );
+    }
   }
 
   // Edges
@@ -793,6 +825,8 @@ export function WorkflowDiagram({
   steps,
   fiscalYearBE,
   liveMetricMap,
+  phaseSchedules,
+  onEditPhaseSchedule,
   onSelectStep,
   onQuickStatusCycle,
   onToggleChecklistDone,
@@ -811,6 +845,18 @@ export function WorkflowDiagram({
   const [isExportingPng, setIsExportingPng] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const phaseDurationMap = useMemo(() => {
+    const map = new Map<WorkflowPhaseId, PhaseDurationDisplay>();
+    for (const meta of WORKFLOW_PHASES) {
+      const phaseSteps = steps.filter((s) => s.phase === meta.id);
+      map.set(
+        meta.id,
+        resolvePhaseDurationDisplay(phaseSchedules?.[meta.id], phaseSteps)
+      );
+    }
+    return map;
+  }, [phaseSchedules, steps]);
 
   const layout = useMemo(
     () => computeDiagramLayout(steps, orientation, expandedStepIds),
@@ -866,7 +912,8 @@ export function WorkflowDiagram({
       const { svg, width, height } = buildExportSvgString(
         layout,
         fiscalYearBE,
-        liveMetricMap
+        liveMetricMap,
+        phaseDurationMap
       );
       const svgBlob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
       const url = URL.createObjectURL(svgBlob);
@@ -1089,36 +1136,84 @@ export function WorkflowDiagram({
             className="relative"
           >
             {/* Layer 1: Phase Swimlane Backgrounds */}
-            {layout.phases.map((p) => (
-              <div
-                key={p.meta.id}
-                style={{
-                  left: `${p.x}px`,
-                  top: `${p.y}px`,
-                  width: `${p.w}px`,
-                  height: `${p.h}px`,
-                }}
-                className={`absolute rounded-2xl border ${p.meta.headerBorder} bg-white/80 shadow-xs`}
-              >
+            {layout.phases.map((p) => {
+              const duration = phaseDurationMap.get(p.meta.id);
+              const durationToneClass =
+                duration?.tone === "completed"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  : duration?.tone === "overdue"
+                    ? "border-red-200 bg-red-50 text-red-700"
+                    : duration?.tone === "active"
+                      ? "border-blue-200 bg-blue-50 text-[#16265E]"
+                      : duration?.tone === "upcoming"
+                        ? "border-amber-200 bg-amber-50 text-amber-800"
+                        : "border-slate-200 bg-white text-slate-700";
+
+              return (
                 <div
-                  className={`flex items-center justify-between gap-2 rounded-t-[15px] border-b ${p.meta.headerBorder} ${p.meta.headerBg} px-3.5 py-2`}
+                  key={p.meta.id}
+                  style={{
+                    left: `${p.x}px`,
+                    top: `${p.y}px`,
+                    width: `${p.w}px`,
+                    height: `${p.h}px`,
+                  }}
+                  className={`absolute rounded-2xl border ${p.meta.headerBorder} bg-white/80 shadow-xs`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`shrink-0 rounded px-2 py-0.5 text-[10.5px] font-extrabold ${p.meta.badgeBg} ${p.meta.badgeText}`}
-                    >
-                      {p.meta.shortTitle}
-                    </span>
-                    <span className="truncate text-xs font-extrabold text-slate-900">
-                      {p.meta.title}
-                    </span>
+                  <div
+                    className={`rounded-t-[15px] border-b ${p.meta.headerBorder} ${p.meta.headerBg} px-3.5 py-2`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`shrink-0 rounded px-2 py-0.5 text-[10.5px] font-extrabold ${p.meta.badgeBg} ${p.meta.badgeText}`}
+                        >
+                          {p.meta.shortTitle}
+                        </span>
+                        <span className="truncate text-xs font-extrabold text-slate-900">
+                          {p.meta.title}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-[11px] font-bold text-slate-700">
+                        {p.completedCount}/{p.totalCount} ขั้น
+                      </span>
+                    </div>
+
+                    <div className="mt-1.5 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onEditPhaseSchedule?.(p.meta.id)}
+                        title="คลิกเพื่อกำหนดหรือแก้ไขระยะเวลาของระยะนี้"
+                        className={
+                          duration?.hasSchedule
+                            ? `inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold transition hover:brightness-95 cursor-pointer ${durationToneClass}`
+                            : "inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 bg-white/80 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-500 transition hover:border-[#2386D3] hover:text-[#16265E] cursor-pointer"
+                        }
+                      >
+                        {duration?.hasSchedule ? (
+                          <>
+                            <span className="truncate">
+                              📅 {duration.primaryText}
+                              {duration.durationText
+                                ? ` (${duration.durationText})`
+                                : ""}
+                            </span>
+                            {duration.statusBadge && (
+                              <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.2 text-[9.5px] font-extrabold">
+                                {duration.statusBadge}
+                              </span>
+                            )}
+                            <span className="shrink-0 opacity-70">✎</span>
+                          </>
+                        ) : (
+                          <span>+ กำหนดระยะเวลาของระยะนี้</span>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                  <span className="shrink-0 text-[11px] font-bold text-slate-700">
-                    {p.completedCount}/{p.totalCount} ขั้น
-                  </span>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             {/* Layer 2: SVG Bezier Arrows & Custom Arcs */}
             <svg

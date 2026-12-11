@@ -16,7 +16,11 @@ import {
   isStepOverdue,
   moveWorkflowStep,
   normalizeStepsOrder,
+  resolvePhaseDurationDisplay,
+  type PhaseDurationDisplay,
   type WorkflowLiveMetricDisplay,
+  type WorkflowPhaseId,
+  type WorkflowPhaseScheduleMap,
   type WorkflowStep,
   type WorkflowStepStatus,
 } from "@/lib/workflow";
@@ -45,6 +49,7 @@ import {
 } from "@/lib/workflow-store";
 import { WorkflowAddDialog } from "./workflow-add-dialog";
 import { WorkflowDiagram } from "./workflow-diagram";
+import { WorkflowPhaseScheduleDialog } from "./workflow-phase-schedule-dialog";
 import { WorkflowStepDrawer } from "./workflow-step-drawer";
 
 type ViewMode = "diagram" | "flowchart" | "table";
@@ -63,6 +68,9 @@ export function WorkflowBoard() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [dialogMode, setDialogMode] = useState<"step" | "year" | null>(null);
+  const [scheduleDialogPhase, setScheduleDialogPhase] = useState<
+    WorkflowPhaseId | "all" | null
+  >(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const mutationLockRef = useRef(false);
@@ -87,6 +95,26 @@ export function WorkflowBoard() {
   const summary = useMemo(
     () => computeWorkflowSummary(orderedSteps),
     [orderedSteps]
+  );
+
+  const phaseDurationMap = useMemo(() => {
+    const map = new Map<WorkflowPhaseId, PhaseDurationDisplay>();
+    for (const meta of WORKFLOW_PHASES) {
+      const phaseSteps = orderedSteps.filter((s) => s.phase === meta.id);
+      map.set(
+        meta.id,
+        resolvePhaseDurationDisplay(
+          activeWorkflow?.phaseSchedules?.[meta.id],
+          phaseSteps
+        )
+      );
+    }
+    return map;
+  }, [activeWorkflow, orderedSteps]);
+
+  const hasAnyPhaseSchedule = useMemo(
+    () => Array.from(phaseDurationMap.values()).some((d) => d.hasSchedule),
+    [phaseDurationMap]
   );
 
   const liveMetricMap = useMemo(() => {
@@ -334,6 +362,31 @@ export function WorkflowBoard() {
     showToast(`สร้างผังปีงบประมาณ พ.ศ. ${yearBE} แล้ว`);
   };
 
+  const handleSavePhaseSchedules = async (
+    nextSchedules: WorkflowPhaseScheduleMap
+  ) => {
+    const res = await updateWorkflowPayload((current) => {
+      const fy = current.years[activeYearBE];
+      if (!fy) return current;
+      const hasAny = Object.keys(nextSchedules).length > 0;
+      return {
+        ...current,
+        years: {
+          ...current.years,
+          [activeYearBE]: {
+            ...fy,
+            phaseSchedules: hasAny ? nextSchedules : undefined,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      };
+    });
+    if (!res.ok) {
+      throw new Error(res.error || "บันทึกระยะเวลาไม่สำเร็จ");
+    }
+    showToast("บันทึกระยะเวลาการดำเนินงานขึ้นคลาวด์แล้ว");
+  };
+
   const handleResetToDefault = async () => {
     if (mutationLockRef.current) return;
     mutationLockRef.current = true;
@@ -447,6 +500,16 @@ export function WorkflowBoard() {
                 ตารางติดตามงาน
               </button>
             </div>
+
+            <button
+              type="button"
+              disabled={!cloudLoaded || isSaving}
+              onClick={() => setScheduleDialogPhase("all")}
+              className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#16265E] hover:bg-blue-100 disabled:opacity-50 transition-colors cursor-pointer"
+              title="กำหนดวันเริ่มต้น–สิ้นสุด หรือป้ายระยะเวลาของแต่ละระยะ (ระยะที่ 1–4)"
+            >
+              📅 ระยะเวลา 4 ระยะ
+            </button>
 
             <button
               type="button"
@@ -622,6 +685,8 @@ export function WorkflowBoard() {
           steps={orderedSteps}
           fiscalYearBE={activeYearBE}
           liveMetricMap={liveMetricMap}
+          phaseSchedules={activeWorkflow?.phaseSchedules}
+          onEditPhaseSchedule={(phaseId) => setScheduleDialogPhase(phaseId)}
           onSelectStep={(stepId) => setSelectedStepId(stepId)}
           onQuickStatusCycle={handleQuickStatusCycle}
           onToggleChecklistDone={handleToggleChecklistDone}
@@ -640,6 +705,7 @@ export function WorkflowBoard() {
               stats.total > 0
                 ? Math.round((stats.completed / stats.total) * 100)
                 : 0;
+            const phaseDuration = phaseDurationMap.get(phaseMeta.id);
 
             return (
               <div key={phaseMeta.id}>
@@ -667,7 +733,47 @@ export function WorkflowBoard() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setScheduleDialogPhase(phaseMeta.id)}
+                        title="คลิกเพื่อกำหนดหรือแก้ไขระยะเวลาของระยะนี้"
+                        className={
+                          phaseDuration?.hasSchedule
+                            ? `inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition hover:brightness-95 cursor-pointer ${
+                                phaseDuration.tone === "completed"
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                  : phaseDuration.tone === "overdue"
+                                    ? "border-red-200 bg-red-50 text-red-700"
+                                    : phaseDuration.tone === "active"
+                                      ? "border-blue-200 bg-blue-50 text-[#16265E]"
+                                      : phaseDuration.tone === "upcoming"
+                                        ? "border-amber-200 bg-amber-50 text-amber-800"
+                                        : "border-slate-200 bg-white text-slate-700"
+                              }`
+                            : "inline-flex items-center gap-1 rounded-full border border-dashed border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-500 hover:border-[#2386D3] hover:text-[#16265E] cursor-pointer"
+                        }
+                      >
+                        {phaseDuration?.hasSchedule ? (
+                          <>
+                            <span>
+                              📅 {phaseDuration.primaryText}
+                              {phaseDuration.durationText
+                                ? ` (${phaseDuration.durationText})`
+                                : ""}
+                            </span>
+                            {phaseDuration.statusBadge && (
+                              <span className="rounded bg-white/80 px-1.5 py-0.2 text-[10px] font-extrabold">
+                                {phaseDuration.statusBadge}
+                              </span>
+                            )}
+                            <span className="opacity-70">✎</span>
+                          </>
+                        ) : (
+                          <span>+ กำหนดระยะเวลา</span>
+                        )}
+                      </button>
+
                       <div className="text-right">
                         <span className="text-xs font-extrabold text-slate-800">
                           เสร็จแล้ว {stats.completed}/{stats.total} ขั้น
@@ -913,7 +1019,7 @@ export function WorkflowBoard() {
               <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600">
                 <tr>
                   <th className="px-3 py-2.5 w-12 text-center">#</th>
-                  <th className="px-3 py-2.5 w-24">ระยะ</th>
+                  <th className="px-3 py-2.5 w-40">ระยะ / กรอบเวลา</th>
                   <th className="px-3 py-2.5">ขั้นตอนการดำเนินงาน</th>
                   <th className="px-3 py-2.5 w-28">สถานะ</th>
                   <th className="px-3 py-2.5 w-36">ผู้รับผิดชอบ</th>
@@ -957,6 +1063,14 @@ export function WorkflowBoard() {
                           <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
                             {phaseMeta?.shortTitle}
                           </span>
+                          {phaseMeta && phaseDurationMap.get(phaseMeta.id)?.hasSchedule && (
+                            <div className="mt-1 text-[10px] text-slate-500 leading-tight">
+                              {phaseDurationMap.get(phaseMeta.id)?.primaryText}
+                              {phaseDurationMap.get(phaseMeta.id)?.durationText
+                                ? ` (${phaseDurationMap.get(phaseMeta.id)?.durationText})`
+                                : ""}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="font-bold text-slate-900">
@@ -1097,6 +1211,29 @@ export function WorkflowBoard() {
           </p>
         </div>
 
+        {hasAnyPhaseSchedule && (
+          <div className="mb-3 grid grid-cols-4 gap-2 text-[9.5px]">
+            {WORKFLOW_PHASES.map((meta) => {
+              const d = phaseDurationMap.get(meta.id);
+              return (
+                <div
+                  key={meta.id}
+                  className="border border-gray-400 rounded px-2 py-1.5 bg-gray-50"
+                >
+                  <div className="font-bold">
+                    {meta.shortTitle}: {meta.title}
+                  </div>
+                  <div className="mt-0.5 text-gray-700">
+                    {d?.hasSchedule
+                      ? `${d.primaryText}${d.durationText ? ` (${d.durationText})` : ""}`
+                      : "ยังไม่กำหนดระยะเวลา"}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         <table className="w-full border-collapse border border-black text-[10px]">
           <thead>
             <tr className="bg-gray-100">
@@ -1212,6 +1349,16 @@ export function WorkflowBoard() {
           onCreateYear={handleCreateYear}
         />
       )}
+
+      <WorkflowPhaseScheduleDialog
+        isOpen={scheduleDialogPhase !== null}
+        fiscalYearBE={activeYearBE}
+        phaseSchedules={activeWorkflow?.phaseSchedules}
+        steps={orderedSteps}
+        focusPhaseId={scheduleDialogPhase === "all" ? null : scheduleDialogPhase}
+        onClose={() => setScheduleDialogPhase(null)}
+        onSave={handleSavePhaseSchedules}
+      />
     </div>
   );
 }

@@ -70,10 +70,30 @@ export interface WorkflowStep {
   updatedAt: string;
 }
 
+export interface WorkflowPhaseSchedule {
+  startDate?: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD
+  label?: string; // Optional custom label e.g. "ต.ค. – พ.ย. 69" or "ไตรมาส 1"
+}
+
+export type WorkflowPhaseScheduleMap = Partial<
+  Record<WorkflowPhaseId, WorkflowPhaseSchedule>
+>;
+
+export interface PhaseDurationDisplay {
+  hasSchedule: boolean;
+  primaryText: string;
+  durationDays: number | null;
+  durationText: string;
+  statusBadge: string;
+  tone: "completed" | "overdue" | "active" | "upcoming" | "neutral";
+}
+
 export interface FiscalYearWorkflow {
   fiscalYearBE: string;
   title: string;
   steps: WorkflowStep[];
+  phaseSchedules?: WorkflowPhaseScheduleMap;
   updatedAt: string;
 }
 
@@ -795,6 +815,45 @@ function normalizeStep(raw: unknown, fallbackIndex: number): WorkflowStep | null
   };
 }
 
+function normalizePhaseSchedules(
+  raw: unknown
+): WorkflowPhaseScheduleMap | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const src = raw as Record<string, unknown>;
+  const map: WorkflowPhaseScheduleMap = {};
+  let hasAny = false;
+
+  for (const phaseMeta of WORKFLOW_PHASES) {
+    const entry = src[phaseMeta.id];
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry as Partial<WorkflowPhaseSchedule>;
+
+    const rawStart =
+      typeof item.startDate === "string" ? item.startDate.trim() : "";
+    const rawEnd =
+      typeof item.endDate === "string" ? item.endDate.trim() : "";
+    const startDate =
+      rawStart && parseIsoDateToUtcMs(rawStart) !== null ? rawStart : undefined;
+    const endDate =
+      rawEnd && parseIsoDateToUtcMs(rawEnd) !== null ? rawEnd : undefined;
+    const label =
+      typeof item.label === "string" && item.label.trim()
+        ? item.label.trim().slice(0, 80)
+        : undefined;
+
+    if (!startDate && !endDate && !label) continue;
+
+    map[phaseMeta.id] = {
+      ...(startDate ? { startDate } : {}),
+      ...(endDate ? { endDate } : {}),
+      ...(label ? { label } : {}),
+    };
+    hasAny = true;
+  }
+
+  return hasAny ? map : undefined;
+}
+
 /**
  * ตรวจสอบและทำความสะอาดโครงสร้างข้อมูลผังขั้นตอนการดำเนินงานทั้งหมด
  */
@@ -821,6 +880,7 @@ export function normalizeWorkflowPayload(raw: unknown): WorkflowStorePayload {
       const normalized = normalizeStep(rawSteps[i], i);
       if (normalized) normalizedSteps.push(normalized);
     }
+    const phaseSchedules = normalizePhaseSchedules(fySrc.phaseSchedules);
 
     years[yearKey] = {
       fiscalYearBE: yearKey,
@@ -831,6 +891,7 @@ export function normalizeWorkflowPayload(raw: unknown): WorkflowStorePayload {
         normalizedSteps.length > 0
           ? normalizeStepsOrder(normalizedSteps)
           : createDefaultFiscalYearWorkflow(yearKey).steps,
+      ...(phaseSchedules ? { phaseSchedules } : {}),
       updatedAt:
         typeof fySrc.updatedAt === "string" && fySrc.updatedAt
           ? fySrc.updatedAt
@@ -1206,4 +1267,232 @@ export function formatThaiShortDate(isoOrDate: string): string {
     month: "short",
     year: "2-digit",
   });
+}
+
+const THAI_SHORT_MONTHS = [
+  "ม.ค.",
+  "ก.พ.",
+  "มี.ค.",
+  "เม.ย.",
+  "พ.ค.",
+  "มิ.ย.",
+  "ก.ค.",
+  "ส.ค.",
+  "ก.ย.",
+  "ต.ค.",
+  "พ.ย.",
+  "ธ.ค.",
+] as const;
+
+const DAY_MS = 86_400_000;
+
+export function parseIsoDateToUtcMs(isoDate: string): number | null {
+  const trimmed = (isoDate || "").trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const ms = Date.UTC(year, month - 1, day);
+  const check = new Date(ms);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() + 1 !== month ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ms;
+}
+
+export function getTodayBangkokIsoDate(now: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Bangkok",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+export function calculateInclusiveDays(
+  startDate?: string,
+  endDate?: string
+): number | null {
+  if (!startDate || !endDate) return null;
+  const startMs = parseIsoDateToUtcMs(startDate);
+  const endMs = parseIsoDateToUtcMs(endDate);
+  if (startMs === null || endMs === null || endMs < startMs) return null;
+  return Math.round((endMs - startMs) / DAY_MS) + 1;
+}
+
+function getThaiDatePartsFromUtcMs(ms: number): {
+  day: number;
+  monthIndex: number;
+  monthShort: string;
+  beYear2: string;
+} {
+  const dt = new Date(ms);
+  const day = dt.getUTCDate();
+  const monthIndex = dt.getUTCMonth();
+  const beYear = dt.getUTCFullYear() + 543;
+  return {
+    day,
+    monthIndex,
+    monthShort: THAI_SHORT_MONTHS[monthIndex] ?? "",
+    beYear2: String(beYear % 100).padStart(2, "0"),
+  };
+}
+
+export function formatThaiDateRange(
+  startDate?: string,
+  endDate?: string
+): string {
+  const startMs = startDate ? parseIsoDateToUtcMs(startDate) : null;
+  const endMs = endDate ? parseIsoDateToUtcMs(endDate) : null;
+
+  if (startMs !== null && endMs !== null) {
+    const p1 = getThaiDatePartsFromUtcMs(startMs);
+    const p2 = getThaiDatePartsFromUtcMs(endMs);
+    if (startMs === endMs) {
+      return `${p1.day} ${p1.monthShort} ${p1.beYear2}`;
+    }
+    if (p1.beYear2 === p2.beYear2 && p1.monthIndex === p2.monthIndex) {
+      return `${p1.day} – ${p2.day} ${p1.monthShort} ${p1.beYear2}`;
+    }
+    if (p1.beYear2 === p2.beYear2) {
+      return `${p1.day} ${p1.monthShort} – ${p2.day} ${p2.monthShort} ${p1.beYear2}`;
+    }
+    return `${p1.day} ${p1.monthShort} ${p1.beYear2} – ${p2.day} ${p2.monthShort} ${p2.beYear2}`;
+  }
+
+  if (startMs !== null) {
+    const p1 = getThaiDatePartsFromUtcMs(startMs);
+    return `เริ่ม ${p1.day} ${p1.monthShort} ${p1.beYear2}`;
+  }
+
+  if (endMs !== null) {
+    const p2 = getThaiDatePartsFromUtcMs(endMs);
+    return `ถึง ${p2.day} ${p2.monthShort} ${p2.beYear2}`;
+  }
+
+  return "";
+}
+
+export function resolvePhaseDurationDisplay(
+  schedule: WorkflowPhaseSchedule | undefined,
+  phaseSteps: Pick<WorkflowStep, "status">[],
+  todayIso?: string
+): PhaseDurationDisplay {
+  const label = schedule?.label?.trim() || "";
+  const dateRangeText = formatThaiDateRange(
+    schedule?.startDate,
+    schedule?.endDate
+  );
+  const durationDays = calculateInclusiveDays(
+    schedule?.startDate,
+    schedule?.endDate
+  );
+
+  const primaryText =
+    label && dateRangeText
+      ? `${label} (${dateRangeText})`
+      : label || dateRangeText;
+
+  if (!primaryText) {
+    return {
+      hasSchedule: false,
+      primaryText: "",
+      durationDays: null,
+      durationText: "",
+      statusBadge: "",
+      tone: "neutral",
+    };
+  }
+
+  const durationText = durationDays ? `${durationDays} วัน` : "";
+  const startMs = schedule?.startDate
+    ? parseIsoDateToUtcMs(schedule.startDate)
+    : null;
+  const endMs = schedule?.endDate
+    ? parseIsoDateToUtcMs(schedule.endDate)
+    : null;
+  const resolvedToday = todayIso?.trim() || getTodayBangkokIsoDate();
+  const todayMs = parseIsoDateToUtcMs(resolvedToday) ?? parseIsoDateToUtcMs(getTodayBangkokIsoDate())!;
+
+  const allCompleted =
+    phaseSteps.length > 0 &&
+    phaseSteps.every((s) => s.status === "completed");
+
+  if (allCompleted) {
+    return {
+      hasSchedule: true,
+      primaryText,
+      durationDays,
+      durationText,
+      statusBadge: "เสร็จครบแล้ว",
+      tone: "completed",
+    };
+  }
+
+  if (endMs !== null && todayMs > endMs) {
+    const overdueDays = Math.round((todayMs - endMs) / DAY_MS);
+    return {
+      hasSchedule: true,
+      primaryText,
+      durationDays,
+      durationText,
+      statusBadge: `เลยกำหนด ${overdueDays} วัน`,
+      tone: "overdue",
+    };
+  }
+
+  if (startMs !== null && todayMs < startMs) {
+    const daysUntil = Math.round((startMs - todayMs) / DAY_MS);
+    return {
+      hasSchedule: true,
+      primaryText,
+      durationDays,
+      durationText,
+      statusBadge: `เริ่มใน ${daysUntil} วัน`,
+      tone: "upcoming",
+    };
+  }
+
+  if (endMs !== null && todayMs <= endMs) {
+    const remainingDays = Math.round((endMs - todayMs) / DAY_MS);
+    return {
+      hasSchedule: true,
+      primaryText,
+      durationDays,
+      durationText,
+      statusBadge:
+        remainingDays === 0 ? "ครบกำหนดวันนี้" : `เหลือ ${remainingDays} วัน`,
+      tone: "active",
+    };
+  }
+
+  if (startMs !== null) {
+    return {
+      hasSchedule: true,
+      primaryText,
+      durationDays,
+      durationText,
+      statusBadge: "กำลังดำเนินการ",
+      tone: "active",
+    };
+  }
+
+  return {
+    hasSchedule: true,
+    primaryText,
+    durationDays,
+    durationText,
+    statusBadge: "",
+    tone: "neutral",
+  };
 }
