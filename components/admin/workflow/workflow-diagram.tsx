@@ -5,10 +5,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   PNG_EXPORT_PRESET_OPTIONS,
   buildFlowchartPngFilename,
+  buildMultiPagePngFilename,
   computePngExportFrame,
+  describeExportPageScope,
+  filterStepsForExportPage,
+  resolveExpandedIdsForExportPage,
   resolveExportDiagramOrientation,
+  type ExportPageConfig,
   type PngExportPreset,
 } from "@/lib/workflow-export";
+import { WorkflowExportModal } from "./workflow-export-modal";
 import {
   WORKFLOW_PHASES,
   WORKFLOW_STATUS_META,
@@ -153,7 +159,8 @@ function estimateSubNodeHeight(item: WorkflowChecklistItem): number {
 function computeDiagramLayout(
   steps: WorkflowStep[],
   orientation: DiagramOrientation,
-  expandedStepIds: Set<string>
+  expandedStepIds: Set<string>,
+  tightBounds = false
 ): DiagramLayout {
   if (steps.length === 0) {
     return {
@@ -264,7 +271,10 @@ function computeDiagramLayout(
       cursorX = phaseStartX + phaseWidth + PHASE_GAP_X;
     }
 
-    const totalWidth = Math.max(760, cursorX - PHASE_GAP_X + 24);
+    const totalWidth = Math.max(
+      tightBounds ? 320 : 760,
+      cursorX - PHASE_GAP_X + 24
+    );
     const totalHeight = maxBottomY + 12;
     for (const p of phases) {
       p.h = totalHeight - p.y - 16;
@@ -282,6 +292,7 @@ function computeDiagramLayout(
       const y2 = to.y + to.h / 2;
       const dx = Math.max(24, (x2 - x1) * 0.45);
       const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      const isGap = to.step.order !== from.step.order + 1;
 
       const flowStatus: WorkflowStepStatus =
         from.step.status === "completed" && to.step.status === "in_progress"
@@ -297,11 +308,16 @@ function computeDiagramLayout(
       edges.push({
         id: `seq-${from.step.id}-${to.step.id}`,
         d,
-        stroke: STATUS_HEX[flowStatus].stroke,
-        dashed: false,
-        animated: flowStatus === "in_progress",
-        markerEnd: STATUS_HEX[flowStatus].marker,
-        strokeWidth: flowStatus === "in_progress" ? 3 : 2.5,
+        stroke: isGap ? "#64748b" : STATUS_HEX[flowStatus].stroke,
+        dashed: isGap,
+        animated: !isGap && flowStatus === "in_progress",
+        markerEnd: isGap
+          ? "url(#arrow-pending)"
+          : STATUS_HEX[flowStatus].marker,
+        label: isGap ? `ข้ามไป #${to.step.order}` : undefined,
+        labelX: isGap ? (x1 + x2) / 2 : undefined,
+        labelY: isGap ? (y1 + y2) / 2 : undefined,
+        strokeWidth: isGap ? 2 : flowStatus === "in_progress" ? 3 : 2.5,
       });
     }
 
@@ -468,8 +484,11 @@ function computeDiagramLayout(
     cursorY = phaseStartY + phaseHeight + PHASE_GAP_Y;
   }
 
-  const totalWidth = Math.max(760, maxRightX + 24);
-  const totalHeight = Math.max(360, cursorY - PHASE_GAP_Y + 24);
+  const totalWidth = Math.max(tightBounds ? 400 : 760, maxRightX + 24);
+  const totalHeight = Math.max(
+    tightBounds ? 260 : 360,
+    cursorY - PHASE_GAP_Y + 24
+  );
 
   for (const p of phases) {
     p.w = totalWidth - p.x - 24;
@@ -486,6 +505,7 @@ function computeDiagramLayout(
     const y2 = to.y - 4;
     const dy = Math.max(18, (y2 - y1) * 0.45);
     const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+    const isGap = to.step.order !== from.step.order + 1;
 
     const flowStatus: WorkflowStepStatus =
       from.step.status === "completed" && to.step.status === "in_progress"
@@ -501,11 +521,14 @@ function computeDiagramLayout(
     edges.push({
       id: `vseq-${from.step.id}-${to.step.id}`,
       d,
-      stroke: STATUS_HEX[flowStatus].stroke,
-      dashed: false,
-      animated: flowStatus === "in_progress",
-      markerEnd: STATUS_HEX[flowStatus].marker,
-      strokeWidth: flowStatus === "in_progress" ? 3 : 2.5,
+      stroke: isGap ? "#64748b" : STATUS_HEX[flowStatus].stroke,
+      dashed: isGap,
+      animated: !isGap && flowStatus === "in_progress",
+      markerEnd: isGap ? "url(#arrow-pending)" : STATUS_HEX[flowStatus].marker,
+      label: isGap ? `ข้ามไป #${to.step.order}` : undefined,
+      labelX: isGap ? (x1 + x2) / 2 : undefined,
+      labelY: isGap ? (y1 + y2) / 2 : undefined,
+      strokeWidth: isGap ? 2 : flowStatus === "in_progress" ? 3 : 2.5,
     });
   }
 
@@ -617,23 +640,30 @@ function buildExportSvgString(
   fiscalYearBE: string,
   liveMetricMap: Map<string, WorkflowLiveMetricDisplay>,
   phaseDurationMap: Map<WorkflowPhaseId, PhaseDurationDisplay>,
-  preset: PngExportPreset = "auto"
+  preset: PngExportPreset = "auto",
+  meta?: {
+    scopeLabel?: string;
+    pageNumber?: number;
+    totalPages?: number;
+    svgIdPrefix?: string;
+  }
 ): { svg: string; canvasWidth: number; canvasHeight: number } {
   const frame = computePngExportFrame(layout.width, layout.height, preset);
+  const idPrefix = meta?.svgIdPrefix || "";
   const parts: string[] = [];
 
   parts.push(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.canvasWidth}" height="${frame.canvasHeight}" viewBox="0 0 ${frame.svgWidth} ${frame.svgHeight}" font-family="'Noto Sans Thai','Sarabun','Segoe UI',sans-serif">`
   );
   parts.push(`<defs>
-    <marker id="arrow-completed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
-    <marker id="arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2386D3"/></marker>
-    <marker id="arrow-blocked" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/></marker>
-    <marker id="arrow-pending" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
-    <marker id="arrow-loop" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
-    <marker id="arrow-custom" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/></marker>
-    <marker id="arrow-completed-sm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
-    <marker id="arrow-pending-sm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+    <marker id="${idPrefix}arrow-completed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
+    <marker id="${idPrefix}arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2386D3"/></marker>
+    <marker id="${idPrefix}arrow-blocked" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/></marker>
+    <marker id="${idPrefix}arrow-pending" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+    <marker id="${idPrefix}arrow-loop" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/></marker>
+    <marker id="${idPrefix}arrow-custom" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/></marker>
+    <marker id="${idPrefix}arrow-completed-sm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
+    <marker id="${idPrefix}arrow-pending-sm" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
   </defs>`);
 
   parts.push(
@@ -641,6 +671,21 @@ function buildExportSvgString(
   );
   if (preset !== "auto") {
     const headerW = frame.svgWidth - frame.marginX * 2;
+    const rawSubtitle = meta?.scopeLabel
+      ? `แผนผังขั้นตอนการดำเนินงาน พ.ศ. ${fiscalYearBE} · ${meta.scopeLabel}`
+      : `แผนผังขั้นตอนการดำเนินงานโครงการ (Operational Flowchart) ประจำปีงบประมาณ พ.ศ. ${fiscalYearBE}`;
+    const subtitle =
+      rawSubtitle.length > 94
+        ? `${rawSubtitle.slice(0, 93)}…`
+        : rawSubtitle;
+    const hasPageNum = Boolean(meta?.pageNumber && meta?.totalPages);
+    const pillW = hasPageNum ? 142 : 96;
+    const pillX = frame.svgWidth - frame.marginX - pillW - 22;
+    const pillY = frame.marginY + 28;
+    const pillText = hasPageNum
+      ? `${frame.badgeText} · ${meta?.pageNumber}/${meta?.totalPages}`
+      : frame.badgeText;
+
     parts.push(
       `<rect x="${frame.marginX}" y="${frame.marginY}" width="${headerW}" height="${frame.headerHeight}" rx="10" fill="#16265E"/>`
     );
@@ -651,17 +696,15 @@ function buildExportSvgString(
     );
     parts.push(
       `<text x="${frame.marginX + 26}" y="${frame.marginY + 60}" fill="#cbd5e1" font-size="13" font-weight="600">${escapeXml(
-        `แผนผังขั้นตอนการดำเนินงานโครงการ (Operational Flowchart) ประจำปีงบประมาณ พ.ศ. ${fiscalYearBE}`
+        subtitle
       )}</text>`
     );
-    const pillX = frame.svgWidth - frame.marginX - 118;
-    const pillY = frame.marginY + 28;
     parts.push(
-      `<rect x="${pillX}" y="${pillY}" width="96" height="28" rx="14" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>`
+      `<rect x="${pillX}" y="${pillY}" width="${pillW}" height="28" rx="14" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>`
     );
     parts.push(
-      `<text x="${pillX + 48}" y="${pillY + 18}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${escapeXml(
-        frame.badgeText
+      `<text x="${pillX + pillW / 2}" y="${pillY + 18}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${escapeXml(
+        pillText
       )}</text>`
     );
   } else {
@@ -742,10 +785,17 @@ function buildExportSvgString(
 
   // Edges
   for (const edge of layout.edges) {
+    const markerAttr = edge.markerEnd
+      ? ` marker-end="${
+          idPrefix
+            ? edge.markerEnd.replace("url(#", `url(#${idPrefix}`)
+            : edge.markerEnd
+        }"`
+      : "";
     parts.push(
       `<path d="${edge.d}" fill="none" stroke="${edge.stroke}" stroke-width="${edge.strokeWidth}"${
         edge.dashed ? ' stroke-dasharray="6 4"' : ""
-      }${edge.markerEnd ? ` marker-end="${edge.markerEnd}"` : ""}/>`
+      }${markerAttr}/>`
     );
     if (edge.label && edge.labelX !== undefined && edge.labelY !== undefined) {
       const labelW = Math.min(180, Math.max(56, edge.label.length * 7 + 16));
@@ -880,7 +930,11 @@ function buildExportSvgString(
     );
     parts.push(
       `<text x="${frame.svgWidth - frame.marginX - 4}" y="${textY}" text-anchor="end" fill="#64748b" font-size="10.5">${escapeXml(
-        `ขนาดกระดาษ: ${frame.pageLabel}`
+        `ขนาดกระดาษ: ${frame.pageLabel}${
+          meta?.pageNumber && meta?.totalPages
+            ? ` · หน้า ${meta.pageNumber}/${meta.totalPages}`
+            : ""
+        }`
       )}</text>`
     );
   } else {
@@ -922,6 +976,7 @@ export function WorkflowDiagram({
   });
   const [isExportingPng, setIsExportingPng] = useState(false);
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [isExportPackOpen, setIsExportPackOpen] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1008,6 +1063,130 @@ export function WorkflowDiagram({
     setZoom(Math.round(ratio * 100) / 100);
   };
 
+  const renderSvgToPngBlob = async (
+    svg: string,
+    canvasWidth: number,
+    canvasHeight: number
+  ): Promise<Blob> => {
+    const svgBlob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(svgBlob);
+
+    return await new Promise<Blob>((resolve, reject) => {
+      const img = new window.Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvasWidth;
+          canvas.height = canvasHeight;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            URL.revokeObjectURL(url);
+            reject(new Error("Canvas not available"));
+            return;
+          }
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvasWidth, canvasHeight);
+          URL.revokeObjectURL(url);
+
+          canvas.toBlob((pngBlob) => {
+            if (!pngBlob) {
+              reject(new Error("PNG conversion failed"));
+              return;
+            }
+            resolve(pngBlob);
+          }, "image/png");
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("Failed to render SVG image"));
+      };
+      img.src = url;
+    });
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const pngUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = pngUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+  };
+
+  const renderConfiguredExportPage = (
+    page: ExportPageConfig,
+    pageNumber: number,
+    totalPages: number
+  ) => {
+    const filteredSteps = filterStepsForExportPage(steps, page);
+    const pageExpandedIds = resolveExpandedIdsForExportPage(
+      filteredSteps,
+      page.checklistMode,
+      expandedStepIds
+    );
+    const exportOrientation = resolveExportDiagramOrientation(
+      page.paperPreset,
+      orientation
+    );
+    const pageLayout = computeDiagramLayout(
+      filteredSteps,
+      exportOrientation,
+      pageExpandedIds,
+      filteredSteps.length < steps.length
+    );
+    const scopeLabel =
+      page.title.trim() ||
+      describeExportPageScope(page, filteredSteps, steps.length);
+    const { svg, canvasWidth, canvasHeight } = buildExportSvgString(
+      pageLayout,
+      fiscalYearBE,
+      liveMetricMap,
+      phaseDurationMap,
+      page.paperPreset,
+      {
+        scopeLabel,
+        pageNumber,
+        totalPages,
+        svgIdPrefix: `p${pageNumber}-`,
+      }
+    );
+    return {
+      svg,
+      canvasWidth,
+      canvasHeight,
+      scopeLabel,
+      stepCount: filteredSteps.length,
+    };
+  };
+
+  const handleDownloadConfiguredPagePng = async (
+    page: ExportPageConfig,
+    pageNumber: number,
+    totalPages: number
+  ) => {
+    if (typeof window === "undefined") return;
+    const { svg, canvasWidth, canvasHeight, stepCount } =
+      renderConfiguredExportPage(page, pageNumber, totalPages);
+    if (stepCount === 0) return;
+    const pngBlob = await renderSvgToPngBlob(svg, canvasWidth, canvasHeight);
+    triggerBlobDownload(
+      pngBlob,
+      buildMultiPagePngFilename(
+        fiscalYearBE,
+        pageNumber,
+        totalPages,
+        page.paperPreset
+      )
+    );
+  };
+
   const handleDownloadPng = async (preset: PngExportPreset) => {
     if (isExportingRef.current || typeof window === "undefined") return;
     isExportingRef.current = true;
@@ -1030,53 +1209,11 @@ export function WorkflowDiagram({
         phaseDurationMap,
         preset
       );
-      const svgBlob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-      const url = URL.createObjectURL(svgBlob);
-
-      await new Promise<void>((resolve, reject) => {
-        const img = new window.Image();
-        img.onload = () => {
-          try {
-            const canvas = document.createElement("canvas");
-            canvas.width = canvasWidth;
-            canvas.height = canvasHeight;
-            const ctx = canvas.getContext("2d");
-            if (!ctx) {
-              URL.revokeObjectURL(url);
-              reject(new Error("Canvas not available"));
-              return;
-            }
-            ctx.fillStyle = "#ffffff";
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            ctx.drawImage(img, 0, 0, canvasWidth, canvasHeight);
-            URL.revokeObjectURL(url);
-
-            canvas.toBlob((pngBlob) => {
-              if (!pngBlob) {
-                reject(new Error("PNG conversion failed"));
-                return;
-              }
-              const pngUrl = URL.createObjectURL(pngBlob);
-              const link = document.createElement("a");
-              link.href = pngUrl;
-              link.download = buildFlowchartPngFilename(fiscalYearBE, preset);
-              document.body.appendChild(link);
-              link.click();
-              document.body.removeChild(link);
-              setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
-              resolve();
-            }, "image/png");
-          } catch (err) {
-            URL.revokeObjectURL(url);
-            reject(err);
-          }
-        };
-        img.onerror = () => {
-          URL.revokeObjectURL(url);
-          reject(new Error("Failed to render SVG image"));
-        };
-        img.src = url;
-      });
+      const pngBlob = await renderSvgToPngBlob(svg, canvasWidth, canvasHeight);
+      triggerBlobDownload(
+        pngBlob,
+        buildFlowchartPngFilename(fiscalYearBE, preset)
+      );
     } catch (err) {
       console.warn("Failed to export flowchart PNG:", err);
       setExportError(
@@ -1232,9 +1369,29 @@ export function WorkflowDiagram({
                 <div className="mt-1.5 border-t border-slate-100 px-2.5 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-slate-500">
                   ระบบจะจัดแนวผังให้เหมาะกับกระดาษ A4 อัตโนมัติโดยไม่เปลี่ยนหน้าจอที่ดูอยู่
                 </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsExportMenuOpen(false);
+                    setIsExportPackOpen(true);
+                  }}
+                  className="mt-1 w-full rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 text-left text-xs font-bold text-[#16265E] hover:bg-blue-100 cursor-pointer"
+                >
+                  จัดชุดแบ่งหน้าระยะ / PDF หลายหน้า...
+                </button>
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setIsExportPackOpen(true)}
+            disabled={steps.length === 0}
+            className="rounded-lg border border-[#16265E] bg-white px-3 py-1.5 text-xs font-bold text-[#16265E] hover:bg-blue-50 disabled:opacity-50 cursor-pointer"
+          >
+            จัดชุดพิมพ์ / แบ่งหน้า A4
+          </button>
         </div>
       </div>
 
@@ -1783,6 +1940,17 @@ export function WorkflowDiagram({
           </div>
         </div>
       </div>
+
+      {isExportPackOpen && (
+        <WorkflowExportModal
+          steps={steps}
+          fiscalYearBE={fiscalYearBE}
+          currentExpandedIds={expandedStepIds}
+          onClose={() => setIsExportPackOpen(false)}
+          onRenderPage={renderConfiguredExportPage}
+          onDownloadPagePng={handleDownloadConfiguredPagePng}
+        />
+      )}
     </div>
   );
 }
