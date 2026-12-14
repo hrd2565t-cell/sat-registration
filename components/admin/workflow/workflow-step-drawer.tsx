@@ -10,6 +10,7 @@ import {
   computeChecklistRollup,
   formatChecklistItemDuration,
   formatThaiShortDate,
+  getChecklistItemDurationBreakdown,
   isSafeWorkflowAttachmentUrl,
   isStepOverdue,
   parseIsoDateToUtcMs,
@@ -236,32 +237,79 @@ export function WorkflowStepDrawer({
 
   const handleUpdateChecklistTiming = (
     itemId: string,
-    patch: { durationDays?: number; startDate?: string; endDate?: string }
+    patch: {
+      durationDays?: number;
+      operatorDays?: number;
+      approvalDays?: number;
+      startDate?: string;
+      submittedDate?: string;
+      endDate?: string;
+    }
   ) => {
     setChecklist((prev) =>
       prev.map((item) => {
         if (item.id !== itemId) return item;
         const nextStart =
-          patch.startDate !== undefined ? patch.startDate : item.startDate;
-        const nextEnd =
-          patch.endDate !== undefined ? patch.endDate : item.endDate;
-        let nextDays =
-          patch.durationDays !== undefined
-            ? patch.durationDays
-            : item.durationDays;
+          "startDate" in patch ? patch.startDate : item.startDate;
+        let nextSubmitted =
+          "submittedDate" in patch ? patch.submittedDate : item.submittedDate;
+        const nextEnd = "endDate" in patch ? patch.endDate : item.endDate;
 
-        if (
-          (patch.startDate !== undefined || patch.endDate !== undefined) &&
-          nextStart &&
-          nextEnd
-        ) {
-          const span = calculateInclusiveDays(nextStart, nextEnd);
-          if (span !== null) {
-            nextDays = span;
+        let nextDays =
+          "durationDays" in patch ? patch.durationDays : item.durationDays;
+        let nextOp =
+          "operatorDays" in patch ? patch.operatorDays : item.operatorDays;
+        let nextAp =
+          "approvalDays" in patch ? patch.approvalDays : item.approvalDays;
+
+        // If either split field was explicitly edited, replace legacy durationDays and detach submittedDate override
+        if ("operatorDays" in patch || "approvalDays" in patch) {
+          nextDays = undefined;
+          nextSubmitted = undefined;
+        }
+
+        const datesChanged =
+          "startDate" in patch ||
+          "submittedDate" in patch ||
+          "endDate" in patch;
+
+        if (datesChanged) {
+          if (nextStart && nextSubmitted && nextEnd) {
+            const totalSpan = calculateInclusiveDays(nextStart, nextEnd);
+            const opSpan = calculateInclusiveDays(nextStart, nextSubmitted);
+            const apCheck = calculateInclusiveDays(nextSubmitted, nextEnd);
+            if (totalSpan !== null && opSpan !== null && apCheck !== null) {
+              nextOp = opSpan;
+              nextAp = Math.max(0, totalSpan - opSpan);
+              nextDays = undefined;
+            }
+          } else if (nextStart && nextSubmitted) {
+            const opSpan = calculateInclusiveDays(nextStart, nextSubmitted);
+            if (opSpan !== null) {
+              nextOp = opSpan;
+              nextDays = undefined;
+            }
+          } else if (nextSubmitted && nextEnd) {
+            const apSpan = calculateInclusiveDays(nextSubmitted, nextEnd);
+            if (apSpan !== null) {
+              nextAp = apSpan;
+              nextDays = undefined;
+            }
+          } else if (
+            nextStart &&
+            nextEnd &&
+            nextOp === undefined &&
+            nextAp === undefined
+          ) {
+            const span = calculateInclusiveDays(nextStart, nextEnd);
+            if (span !== null) {
+              nextDays = span;
+            }
           }
         }
 
         const cleanStart = nextStart?.trim() || undefined;
+        const cleanSubmitted = nextSubmitted?.trim() || undefined;
         const cleanEnd = nextEnd?.trim() || undefined;
         const cleanDays =
           typeof nextDays === "number" &&
@@ -270,11 +318,28 @@ export function WorkflowStepDrawer({
           nextDays <= 999
             ? nextDays
             : undefined;
+        const cleanOp =
+          typeof nextOp === "number" &&
+          Number.isInteger(nextOp) &&
+          nextOp >= 0 &&
+          nextOp <= 999
+            ? nextOp
+            : undefined;
+        const cleanAp =
+          typeof nextAp === "number" &&
+          Number.isInteger(nextAp) &&
+          nextAp >= 0 &&
+          nextAp <= 999
+            ? nextAp
+            : undefined;
 
         return {
           ...item,
           durationDays: cleanDays,
+          operatorDays: cleanOp,
+          approvalDays: cleanAp,
           startDate: cleanStart,
+          submittedDate: cleanSubmitted,
           endDate: cleanEnd,
         };
       })
@@ -288,7 +353,10 @@ export function WorkflowStepDrawer({
           ? {
               ...item,
               durationDays: undefined,
+              operatorDays: undefined,
+              approvalDays: undefined,
               startDate: undefined,
+              submittedDate: undefined,
               endDate: undefined,
             }
           : item
@@ -756,6 +824,9 @@ export function WorkflowStepDrawer({
                 {stepRollup.datedItemCount > 0 && (
                   <span className="rounded-full bg-teal-50 border border-teal-200 px-2 py-0.5 text-[10.5px] font-bold text-teal-800">
                     ⏱ {stepRollup.displayText}
+                    {stepRollup.splitSummaryText
+                      ? ` · ${stepRollup.splitSummaryText}`
+                      : ""}
                   </span>
                 )}
                 <span className="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
@@ -791,6 +862,7 @@ export function WorkflowStepDrawer({
                   const isEditingThis = editingCheckId === item.id;
                   const isAttachingThis = attachingCheckId === item.id;
                   const isTimingThis = timingCheckId === item.id;
+                  const itemBreakdown = getChecklistItemDurationBreakdown(item);
                   const itemDurationLabel = formatChecklistItemDuration(item);
                   const attachments = item.attachments || [];
                   const isDropTarget =
@@ -936,7 +1008,7 @@ export function WorkflowStepDrawer({
                               <button
                                 type="button"
                                 onClick={() => handleToggleTimingPanel(item.id)}
-                                title="กำหนดระยะเวลาดำเนินการ (จำนวนวัน / ช่วงวันที่)"
+                                title="กำหนดระยะเวลา (ผู้ปฏิบัติ / รอลงนาม / ช่วงวันที่)"
                                 aria-label={`กำหนดระยะเวลารายการ ${item.text}`}
                                 className={`rounded px-1.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
                                   isTimingThis || itemDurationLabel
@@ -944,7 +1016,10 @@ export function WorkflowStepDrawer({
                                     : "text-slate-500 hover:bg-teal-50 hover:text-teal-700"
                                 }`}
                               >
-                                ⏱{item.durationDays ? ` ${item.durationDays}ว.` : ""}
+                                ⏱
+                                {itemBreakdown.totalDays > 0
+                                  ? ` ${itemBreakdown.totalDays}ว.`
+                                  : ""}
                               </button>
                               <button
                                 type="button"
@@ -988,34 +1063,63 @@ export function WorkflowStepDrawer({
 
                       {/* Duration Summary Chip */}
                       {itemDurationLabel && !isTimingThis && (
-                        <div className="mt-1 ml-6 flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleTimingPanel(item.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50/80 px-2 py-0.5 text-[10px] font-bold text-teal-800 hover:bg-teal-100 cursor-pointer"
-                            title="คลิกเพื่อแก้ไขระยะเวลารายการย่อย"
-                          >
-                            {itemDurationLabel}
-                          </button>
+                        <div className="mt-1 ml-6 flex flex-wrap items-center gap-1.5">
+                          {itemBreakdown.hasSplit ? (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTimingPanel(item.id)}
+                              className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-bold hover:bg-slate-100 cursor-pointer"
+                              title="คลิกเพื่อแก้ไขระยะเวลารายการย่อย"
+                            >
+                              <span className="rounded bg-sky-100 px-1.5 py-0.2 text-sky-800">
+                                ปฏิบัติ {itemBreakdown.operatorDays}ว.
+                              </span>
+                              <span className="rounded bg-amber-100 px-1.5 py-0.2 text-amber-800">
+                                รอลงนาม {itemBreakdown.approvalDays}ว.
+                              </span>
+                              <span className="text-slate-600">
+                                (รวม {itemBreakdown.totalDays} วัน)
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTimingPanel(item.id)}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-teal-200 bg-teal-50/80 px-2 py-0.5 text-[10px] font-bold text-teal-800 hover:bg-teal-100 cursor-pointer"
+                              title="คลิกเพื่อแก้ไขหรือแยกสัดส่วนผู้ปฏิบัติ / รอลงนาม"
+                            >
+                              <span>{itemDurationLabel}</span>
+                              {itemBreakdown.unassignedDays > 0 && (
+                                <span className="rounded bg-white/90 px-1 text-[9.5px] font-semibold text-slate-500">
+                                  ยังไม่แยกสัดส่วน
+                                </span>
+                              )}
+                            </button>
+                          )}
                         </div>
                       )}
 
-                      {/* Inline Duration Editor Panel */}
+                      {/* Inline 2-Part Duration Editor Panel */}
                       {isTimingThis && (() => {
                         const sMs = item.startDate
                           ? parseIsoDateToUtcMs(item.startDate)
+                          : null;
+                        const subMs = item.submittedDate
+                          ? parseIsoDateToUtcMs(item.submittedDate)
                           : null;
                         const eMs = item.endDate
                           ? parseIsoDateToUtcMs(item.endDate)
                           : null;
                         const invalidRange =
-                          sMs !== null && eMs !== null && eMs < sMs;
+                          (sMs !== null && subMs !== null && subMs < sMs) ||
+                          (subMs !== null && eMs !== null && eMs < subMs) ||
+                          (sMs !== null && eMs !== null && eMs < sMs);
 
                         return (
-                          <div className="mt-2 ml-6 rounded-lg border border-teal-200 bg-teal-50/50 p-2.5 space-y-2">
+                          <div className="mt-2 ml-6 rounded-lg border border-teal-200 bg-teal-50/45 p-2.5 space-y-2.5">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[11px] font-bold text-teal-900">
-                                ⏱ ระยะเวลารายการย่อย
+                                ⏱ แยกระยะเวลารายการย่อย (ผู้ปฏิบัติ vs รอลงนาม)
                               </span>
                               <div className="flex items-center gap-2">
                                 {itemDurationLabel && (
@@ -1039,76 +1143,158 @@ export function WorkflowStepDrawer({
                               </div>
                             </div>
 
+                            {/* Row 1: Fast 2-leg numeric inputs */}
                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                               <div>
-                                <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
-                                  จำนวนวัน (หลัก)
+                                <label className="mb-0.5 block text-[10px] font-bold text-sky-800">
+                                  ผู้ปฏิบัติงาน (วัน)
                                 </label>
                                 <input
                                   type="number"
-                                  min={1}
+                                  min={0}
                                   max={999}
-                                  value={item.durationDays ?? ""}
+                                  value={item.operatorDays ?? ""}
                                   onChange={(e) => {
                                     const raw = e.target.value.trim();
-                                    const val = raw ? Number(raw) : undefined;
-                                    handleUpdateChecklistTiming(item.id, {
-                                      durationDays:
-                                        val &&
-                                        Number.isInteger(val) &&
-                                        val >= 1 &&
-                                        val <= 999
-                                          ? val
-                                          : undefined,
-                                    });
+                                    if (raw === "") {
+                                      handleUpdateChecklistTiming(item.id, {
+                                        operatorDays: undefined,
+                                      });
+                                      return;
+                                    }
+                                    const val = Number(raw);
+                                    if (
+                                      Number.isInteger(val) &&
+                                      val >= 0 &&
+                                      val <= 999
+                                    ) {
+                                      handleUpdateChecklistTiming(item.id, {
+                                        operatorDays: val,
+                                      });
+                                    }
+                                  }}
+                                  placeholder="เช่น 3"
+                                  className="w-full rounded border border-sky-300 bg-white px-2 py-1 text-xs font-mono focus:border-sky-600 focus:outline-none"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-0.5 block text-[10px] font-bold text-amber-800">
+                                  รอผู้บริหารลงนาม/อนุมัติ (วัน)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={999}
+                                  value={item.approvalDays ?? ""}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.trim();
+                                    if (raw === "") {
+                                      handleUpdateChecklistTiming(item.id, {
+                                        approvalDays: undefined,
+                                      });
+                                      return;
+                                    }
+                                    const val = Number(raw);
+                                    if (
+                                      Number.isInteger(val) &&
+                                      val >= 0 &&
+                                      val <= 999
+                                    ) {
+                                      handleUpdateChecklistTiming(item.id, {
+                                        approvalDays: val,
+                                      });
+                                    }
                                   }}
                                   placeholder="เช่น 7"
-                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono focus:border-teal-600 focus:outline-none"
+                                  className="w-full rounded border border-amber-300 bg-white px-2 py-1 text-xs font-mono focus:border-amber-600 focus:outline-none"
                                 />
                               </div>
-                              <div>
-                                <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
-                                  วันเริ่มต้น (ไม่บังคับ)
-                                </label>
-                                <input
-                                  type="date"
-                                  value={item.startDate || ""}
-                                  onChange={(e) =>
-                                    handleUpdateChecklistTiming(item.id, {
-                                      startDate: e.target.value,
-                                    })
-                                  }
-                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono focus:border-teal-600 focus:outline-none"
-                                />
+                              <div className="flex flex-col justify-end">
+                                <div className="mb-0.5 text-[10px] font-bold text-slate-600">
+                                  รวมอัตโนมัติ
+                                </div>
+                                <div className="rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-extrabold text-[#16265E]">
+                                  รวม = {itemBreakdown.totalDays} วัน
+                                </div>
                               </div>
-                              <div>
-                                <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
-                                  วันสิ้นสุด (ไม่บังคับ)
-                                </label>
-                                <input
-                                  type="date"
-                                  value={item.endDate || ""}
-                                  onChange={(e) =>
-                                    handleUpdateChecklistTiming(item.id, {
-                                      endDate: e.target.value,
-                                    })
-                                  }
-                                  className={`w-full rounded border bg-white px-2 py-1 text-[11px] font-mono focus:outline-none ${
-                                    invalidRange
-                                      ? "border-red-400 focus:border-red-500"
-                                      : "border-slate-300 focus:border-teal-600"
-                                  }`}
-                                />
+                            </div>
+
+                            {!itemBreakdown.hasSplit &&
+                              itemBreakdown.unassignedDays > 0 && (
+                                <p className="rounded bg-amber-50 border border-amber-200 px-2 py-1 text-[10px] font-semibold text-amber-800">
+                                  ยอดรวมเดิม {itemBreakdown.unassignedDays} วัน (ยังไม่แยกสัดส่วน) — กรอกช่องผู้ปฏิบัติ / รอลงนามด้านบนเพื่อแบ่งสัดส่วน
+                                </p>
+                              )}
+
+                            {/* Row 2: Optional 3-point calendar dates */}
+                            <div className="border-t border-teal-200/70 pt-2">
+                              <div className="mb-1 text-[10px] font-bold text-slate-600">
+                                หรือระบุวันที่ 3 จุดตามปฏิทิน (ไม่บังคับ — คำนวณ 2 ช่องข้างบนให้อัตโนมัติ)
+                              </div>
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                <div>
+                                  <label className="mb-0.5 block text-[10px] font-bold text-slate-700">
+                                    1. วันเริ่มทำ
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={item.startDate || ""}
+                                    onChange={(e) =>
+                                      handleUpdateChecklistTiming(item.id, {
+                                        startDate: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono focus:border-teal-600 focus:outline-none"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="mb-0.5 block text-[10px] font-bold text-sky-800">
+                                    2. วันส่งเสนอผู้บริหาร
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={item.submittedDate || ""}
+                                    onChange={(e) =>
+                                      handleUpdateChecklistTiming(item.id, {
+                                        submittedDate: e.target.value,
+                                      })
+                                    }
+                                    className={`w-full rounded border bg-white px-2 py-1 text-[11px] font-mono focus:outline-none ${
+                                      invalidRange
+                                        ? "border-red-400 focus:border-red-500"
+                                        : "border-sky-300 focus:border-sky-600"
+                                    }`}
+                                  />
+                                </div>
+                                <div>
+                                  <label className="mb-0.5 block text-[10px] font-bold text-amber-800">
+                                    3. วันลงนาม / อนุมัติ
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={item.endDate || ""}
+                                    onChange={(e) =>
+                                      handleUpdateChecklistTiming(item.id, {
+                                        endDate: e.target.value,
+                                      })
+                                    }
+                                    className={`w-full rounded border bg-white px-2 py-1 text-[11px] font-mono focus:outline-none ${
+                                      invalidRange
+                                        ? "border-red-400 focus:border-red-500"
+                                        : "border-amber-300 focus:border-amber-600"
+                                    }`}
+                                  />
+                                </div>
                               </div>
                             </div>
 
                             {invalidRange ? (
                               <p className="text-[10px] font-semibold text-red-600">
-                                ⚠️ วันสิ้นสุดต้องไม่ก่อนวันเริ่มต้น
+                                ⚠️ ลำดับวันที่ต้องเรียง: วันเริ่มทำ ≤ วันส่งเสนอ ≤ วันลงนาม/อนุมัติ
                               </p>
                             ) : (
                               <p className="text-[10px] text-slate-500">
-                                หากกรอกทั้งวันเริ่มและวันจบ ระบบจะคำนวณจำนวนวันให้อัตโนมัติและรวมขึ้นหัวระยะทันที
+                                หมายเหตุ: หากกรอกครบ 3 วันที่ ระบบจะคำนวณวันผู้ปฏิบัติ (เริ่ม → ส่งเสนอ) และวันรอลงนาม (หลังส่งเสนอ → ลงนาม) โดยไม่นับวันซ้ำ
                               </p>
                             )}
                           </div>

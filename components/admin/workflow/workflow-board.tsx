@@ -10,6 +10,7 @@ import {
   WORKFLOW_STATUS_META,
   collectWorkflowFilePaths,
   computeLiveMetricForStep,
+  computePhaseChecklistRollup,
   computeStepChecklistRollup,
   computeWorkflowSummary,
   countStepAttachments,
@@ -49,6 +50,7 @@ import {
   useWorkflowSyncState,
 } from "@/lib/workflow-store";
 import { WorkflowAddDialog } from "./workflow-add-dialog";
+import { WorkflowBottleneckModal } from "./workflow-bottleneck-modal";
 import { WorkflowDiagram } from "./workflow-diagram";
 import { WorkflowPhaseScheduleDialog } from "./workflow-phase-schedule-dialog";
 import { WorkflowStepDrawer } from "./workflow-step-drawer";
@@ -72,6 +74,7 @@ export function WorkflowBoard() {
   const [scheduleDialogPhase, setScheduleDialogPhase] = useState<
     WorkflowPhaseId | "all" | null
   >(null);
+  const [isBottleneckOpen, setIsBottleneckOpen] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const mutationLockRef = useRef(false);
@@ -127,6 +130,11 @@ export function WorkflowBoard() {
     }
     return total;
   }, [phaseDurationMap]);
+
+  const projectRollup = useMemo(
+    () => computePhaseChecklistRollup(orderedSteps),
+    [orderedSteps]
+  );
 
   const liveMetricMap = useMemo(() => {
     const map = new Map<string, WorkflowLiveMetricDisplay>();
@@ -618,6 +626,67 @@ export function WorkflowBoard() {
               <div className="text-[10px] text-slate-500">รอทำ</div>
             </div>
           </div>
+
+          {orderedSteps.length > 0 && (
+            <div className="mt-2.5 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-2 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                {projectRollup.totalDays > 0 ? (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-bold">
+                    <span className="text-sky-800">
+                      ● ปฏิบัติ {projectRollup.operatorDays}ว.
+                    </span>
+                    <span className="text-amber-800">
+                      ● รอลงนาม {projectRollup.approvalDays}ว.
+                    </span>
+                    {projectRollup.unassignedDays > 0 && (
+                      <span className="text-slate-500">
+                        ● ยังไม่แยก {projectRollup.unassignedDays}ว.
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-[10px] text-slate-500">
+                    แยกเวลาผู้ปฏิบัติ vs รอลงนามในรายการย่อย
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsBottleneckOpen(true)}
+                  className="rounded-md border border-[#16265E]/25 bg-white px-2 py-0.5 text-[10px] font-bold text-[#16265E] hover:bg-blue-50 cursor-pointer"
+                >
+                  📊 วิเคราะห์จุดช้า
+                </button>
+              </div>
+              {projectRollup.totalDays > 0 && (
+                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                  {projectRollup.operatorDays > 0 && (
+                    <div
+                      className="bg-sky-600"
+                      style={{
+                        width: `${(projectRollup.operatorDays / projectRollup.totalDays) * 100}%`,
+                      }}
+                    />
+                  )}
+                  {projectRollup.approvalDays > 0 && (
+                    <div
+                      className="bg-amber-500"
+                      style={{
+                        width: `${(projectRollup.approvalDays / projectRollup.totalDays) * 100}%`,
+                      }}
+                    />
+                  )}
+                  {projectRollup.unassignedDays > 0 && (
+                    <div
+                      className="bg-slate-400"
+                      style={{
+                        width: `${(projectRollup.unassignedDays / projectRollup.totalDays) * 100}%`,
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Active Stage Highlight */}
@@ -795,6 +864,21 @@ export function WorkflowBoard() {
                         )}
                       </button>
 
+                      {phaseDuration?.splitSummaryText && (
+                        <span
+                          title="สัดส่วนเวลาผู้ปฏิบัติงาน vs รอผู้บริหารลงนาม"
+                          className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold"
+                        >
+                          <span className="text-sky-700">
+                            ปฏิบัติ {phaseDuration.operatorDays}ว.
+                          </span>
+                          <span className="text-slate-300">|</span>
+                          <span className="text-amber-700">
+                            รอลงนาม {phaseDuration.approvalDays}ว.
+                          </span>
+                        </span>
+                      )}
+
                       {phaseDuration?.source === "manual" &&
                         phaseDuration.rollupSummaryText && (
                           <span
@@ -922,10 +1006,28 @@ export function WorkflowBoard() {
                                     <div className="flex shrink-0 items-center gap-2 font-bold">
                                       {stepRollup.totalDays > 0 && (
                                         <span
-                                          className="text-teal-700"
-                                          title={stepRollup.displayText}
+                                          className="inline-flex items-center gap-1 text-teal-700"
+                                          title={
+                                            stepRollup.splitSummaryText
+                                              ? `${stepRollup.displayText} (${stepRollup.splitSummaryText})`
+                                              : stepRollup.displayText
+                                          }
                                         >
-                                          ⏱ {stepRollup.totalDays}ว.
+                                          <span>⏱ {stepRollup.totalDays}ว.</span>
+                                          {(stepRollup.operatorDays > 0 ||
+                                            stepRollup.approvalDays > 0) && (
+                                            <span className="text-[9.5px] font-bold">
+                                              <span className="text-sky-700">
+                                                ป.{stepRollup.operatorDays}
+                                              </span>
+                                              <span className="text-slate-400">
+                                                /
+                                              </span>
+                                              <span className="text-amber-700">
+                                                ล.{stepRollup.approvalDays}
+                                              </span>
+                                            </span>
+                                          )}
                                         </span>
                                       )}
                                       {attachCount > 0 && (
@@ -1171,11 +1273,19 @@ export function WorkflowBoard() {
                               </span>
                             )}
                           </div>
-                          {computeStepChecklistRollup(step).totalDays > 0 && (
-                            <div className="mt-0.5 text-[10px] font-bold text-teal-700">
-                              ⏱ {computeStepChecklistRollup(step).totalDays} วัน
-                            </div>
-                          )}
+                          {computeStepChecklistRollup(step).totalDays > 0 && (() => {
+                            const r = computeStepChecklistRollup(step);
+                            return (
+                              <div className="mt-0.5 text-[10px] font-bold text-teal-700">
+                                ⏱ {r.totalDays} วัน
+                                {(r.operatorDays > 0 || r.approvalDays > 0) && (
+                                  <span className="ml-1 text-[9.5px]">
+                                    (ป.{r.operatorDays}/ล.{r.approvalDays})
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-3 py-2.5 text-[11px]">
                           {metric && (
@@ -1264,25 +1374,43 @@ export function WorkflowBoard() {
         </div>
 
         {hasAnyPhaseSchedule && (
-          <div className="mb-3 grid grid-cols-4 gap-2 text-[9.5px]">
-            {WORKFLOW_PHASES.map((meta) => {
-              const d = phaseDurationMap.get(meta.id);
-              return (
-                <div
-                  key={meta.id}
-                  className="border border-gray-400 rounded px-2 py-1.5 bg-gray-50"
-                >
-                  <div className="font-bold">
-                    {meta.shortTitle}: {meta.title}
+          <div className="mb-3 space-y-2">
+            <div className="grid grid-cols-4 gap-2 text-[9.5px]">
+              {WORKFLOW_PHASES.map((meta) => {
+                const d = phaseDurationMap.get(meta.id);
+                return (
+                  <div
+                    key={meta.id}
+                    className="border border-gray-400 rounded px-2 py-1.5 bg-gray-50"
+                  >
+                    <div className="font-bold">
+                      {meta.shortTitle}: {meta.title}
+                    </div>
+                    <div className="mt-0.5 text-gray-700">
+                      {d?.hasSchedule
+                        ? `${d.primaryText}${d.durationText ? ` (${d.durationText})` : ""}`
+                        : "ยังไม่กำหนดระยะเวลา"}
+                    </div>
+                    {d?.splitSummaryText && (
+                      <div className="mt-0.5 text-[9px] font-bold text-gray-800">
+                        {d.splitSummaryText}
+                      </div>
+                    )}
                   </div>
-                  <div className="mt-0.5 text-gray-700">
-                    {d?.hasSchedule
-                      ? `${d.primaryText}${d.durationText ? ` (${d.durationText})` : ""}`
-                      : "ยังไม่กำหนดระยะเวลา"}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+            {projectRollup.totalDays > 0 && (
+              <div className="border border-gray-400 rounded px-3 py-1.5 bg-gray-50 text-[9.5px] font-bold">
+                สรุประยะเวลารายการย่อยรวม {projectRollup.totalDays} วัน · ผู้ปฏิบัติงาน:{" "}
+                {projectRollup.operatorDays} วัน ({projectRollup.operatorPercent}%) ·
+                รอผู้บริหารลงนาม/อนุมัติ: {projectRollup.approvalDays} วัน (
+                {projectRollup.approvalPercent}%)
+                {projectRollup.unassignedDays > 0
+                  ? ` · ยังไม่แยกสัดส่วน: ${projectRollup.unassignedDays} วัน`
+                  : ""}
+              </div>
+            )}
           </div>
         )}
 
@@ -1341,17 +1469,23 @@ export function WorkflowBoard() {
                   <td className="border border-black px-2 py-1.5 text-center">
                     {step.dueDate ? formatThaiShortDate(step.dueDate) : "-"}
                   </td>
-                  <td className="border border-black px-2 py-1.5 text-center">
-                    {step.checklist.length > 0
-                      ? `${doneChecklist}/${step.checklist.length}`
-                      : "-"}
-                    {computeStepChecklistRollup(step).totalDays > 0
-                      ? ` (${computeStepChecklistRollup(step).totalDays} วัน)`
-                      : ""}
-                    {countStepAttachments(step) > 0
-                      ? ` (แนบ ${countStepAttachments(step)})`
-                      : ""}
-                  </td>
+                    <td className="border border-black px-2 py-1.5 text-center">
+                      {step.checklist.length > 0
+                        ? `${doneChecklist}/${step.checklist.length}`
+                        : "-"}
+                      {(() => {
+                        const r = computeStepChecklistRollup(step);
+                        if (r.totalDays <= 0) return "";
+                        const splitPart =
+                          r.operatorDays > 0 || r.approvalDays > 0
+                            ? ` [ป.${r.operatorDays}/ล.${r.approvalDays}]`
+                            : "";
+                        return ` (${r.totalDays} วัน${splitPart})`;
+                      })()}
+                      {countStepAttachments(step) > 0
+                        ? ` (แนบ ${countStepAttachments(step)})`
+                        : ""}
+                    </td>
                   <td className="border border-black px-2 py-1.5">
                     {metric ? `[${metric.badge}] ` : ""}
                     {step.notes || (metric ? "" : "-")}
@@ -1414,6 +1548,18 @@ export function WorkflowBoard() {
         onClose={() => setScheduleDialogPhase(null)}
         onSave={handleSavePhaseSchedules}
       />
+
+      {isBottleneckOpen && (
+        <WorkflowBottleneckModal
+          steps={orderedSteps}
+          fiscalYearBE={activeYearBE}
+          onClose={() => setIsBottleneckOpen(false)}
+          onJumpToStep={(stepId) => {
+            setIsBottleneckOpen(false);
+            setSelectedStepId(stepId);
+          }}
+        />
+      )}
     </div>
   );
 }

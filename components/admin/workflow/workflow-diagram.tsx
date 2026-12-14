@@ -29,6 +29,7 @@ import {
   countStepAttachments,
   formatChecklistItemDuration,
   formatThaiShortDate,
+  getChecklistItemDurationBreakdown,
   isStepOverdue,
   resolvePhaseDurationDisplay,
   type PhaseDurationDisplay,
@@ -155,7 +156,7 @@ const STATUS_HEX: Record<
 function estimateSubNodeHeight(item: WorkflowChecklistItem): number {
   const hasAttachments = Boolean(item.attachments && item.attachments.length > 0);
   const hasDuration = Boolean(formatChecklistItemDuration(item));
-  const longText = item.text.length > 30;
+  const longText = visualThaiLength(item.text) > 25;
   let h = 44;
   if (longText) h += 16;
   if (hasDuration) h += 20;
@@ -1106,7 +1107,9 @@ function buildExportSvgString(
         dur.source === "manual" && dur.rollupSummaryText
           ? ` · ${dur.rollupSummaryText}`
           : "";
-      const durFull = `📅 ${dur.primaryText}${dur.durationText ? ` (${dur.durationText})` : ""}${dur.statusBadge ? ` · ${dur.statusBadge}` : ""}${rollupNote}`;
+      const splitOrStatus =
+        dur.splitSummaryText || dur.statusBadge || "";
+      const durFull = `📅 ${dur.primaryText}${dur.durationText ? ` (${dur.durationText})` : ""}${splitOrStatus ? ` · ${splitOrStatus}` : ""}${rollupNote}`;
       const durMaxVisual = Math.max(22, Math.floor((p.w - 28) / 5.4));
       const durDisplay = truncateThaiText(durFull, durMaxVisual);
       const durColor =
@@ -1211,16 +1214,24 @@ function buildExportSvgString(
       );
     }
 
+    const hasSplitStep =
+      stepRollup.operatorDays > 0 || stepRollup.approvalDays > 0;
     parts.push(
       `<text x="${node.x + 12}" y="${node.y + node.h - 24}" fill="#475569" font-size="10">${escapeXml(
         truncateThaiText(
           node.step.assignee || "ยังไม่ระบุผู้รับผิดชอบ",
-          24
+          hasSplitStep ? 15 : 24
         )
       )}</text>`
     );
+    const stepDaysText =
+      stepRollup.totalDays > 0
+        ? hasSplitStep
+          ? `${stepRollup.totalDays}ว.(ป${stepRollup.operatorDays}/ล${stepRollup.approvalDays})`
+          : `${stepRollup.totalDays} วัน`
+        : "";
     const rightSummary = [
-      stepRollup.totalDays > 0 ? `${stepRollup.totalDays} วัน` : "",
+      stepDaysText,
       attachCount > 0 ? `แนบ ${attachCount}` : "",
       node.step.checklist.length > 0
         ? `ย่อย ${doneChk}/${node.step.checklist.length}`
@@ -1268,13 +1279,25 @@ function buildExportSvgString(
         }>${escapeXml(line)}</text>`
       );
     });
-    const subDurText = formatChecklistItemDuration(sub.item);
-    if (subDurText) {
+    const subBd = getChecklistItemDurationBreakdown(sub.item);
+    if (subBd.hasSplit) {
       parts.push(
-        `<text x="${sub.x + 30}" y="${sub.y + sub.h - 10}" fill="#0f766e" font-size="9.5" font-weight="700">${escapeXml(
-          subDurText
-        )}</text>`
+        `<text x="${sub.x + 30}" y="${sub.y + sub.h - 10}" font-size="9.2" font-weight="700">` +
+          `<tspan fill="#0369a1">${escapeXml(`ปฏิบัติ ${subBd.operatorDays}ว.`)}</tspan>` +
+          `<tspan fill="#94a3b8"> · </tspan>` +
+          `<tspan fill="#b45309">${escapeXml(`รอลงนาม ${subBd.approvalDays}ว.`)}</tspan>` +
+          `<tspan fill="#475569">${escapeXml(` (${subBd.totalDays}ว.)`)}</tspan>` +
+          `</text>`
       );
+    } else {
+      const subDurText = formatChecklistItemDuration(sub.item);
+      if (subDurText) {
+        parts.push(
+          `<text x="${sub.x + 30}" y="${sub.y + sub.h - 10}" fill="#0f766e" font-size="9.5" font-weight="700">${escapeXml(
+            subDurText
+          )}</text>`
+        );
+      }
     }
   }
 
@@ -1946,19 +1969,37 @@ export function WorkflowDiagram({
                         )}
                       </button>
 
-                      {duration?.source === "manual" && duration.rollupSummaryText && (
-                        <span
-                          title="ผลรวมระยะเวลาจากรายการย่อยทั้งหมดในระยะนี้"
-                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-                            duration.isRollupExceedingManual
-                              ? "border-amber-300 bg-amber-50 text-amber-800"
-                              : "border-slate-200 bg-white/90 text-slate-600"
-                          }`}
-                        >
-                          {duration.isRollupExceedingManual ? "⚠️ " : "⏱ "}
-                          {duration.rollupSummaryText}
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {duration?.splitSummaryText && (
+                          <span
+                            title="สัดส่วนเวลาผู้ปฏิบัติงาน vs รอผู้บริหารลงนาม"
+                            className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white/95 px-2 py-0.5 text-[9.5px] font-bold"
+                          >
+                            <span className="text-sky-700">
+                              ป.{duration.operatorDays}ว.
+                            </span>
+                            <span className="text-slate-300">/</span>
+                            <span className="text-amber-700">
+                              ล.{duration.approvalDays}ว.
+                            </span>
+                          </span>
+                        )}
+
+                        {duration?.source === "manual" &&
+                          duration.rollupSummaryText && (
+                            <span
+                              title="ผลรวมระยะเวลาจากรายการย่อยทั้งหมดในระยะนี้"
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                                duration.isRollupExceedingManual
+                                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                                  : "border-slate-200 bg-white/90 text-slate-600"
+                              }`}
+                            >
+                              {duration.isRollupExceedingManual ? "⚠️ " : "⏱ "}
+                              {duration.rollupSummaryText}
+                            </span>
+                          )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -2210,10 +2251,26 @@ export function WorkflowDiagram({
                       <div className="flex shrink-0 items-center gap-1.5 font-bold">
                         {stepRollup.totalDays > 0 && (
                           <span
-                            className="text-teal-700"
-                            title={stepRollup.displayText}
+                            className="inline-flex items-center gap-1 text-teal-700"
+                            title={
+                              stepRollup.splitSummaryText
+                                ? `${stepRollup.displayText} (${stepRollup.splitSummaryText})`
+                                : stepRollup.displayText
+                            }
                           >
-                            ⏱ {stepRollup.totalDays}ว.
+                            <span>⏱ {stepRollup.totalDays}ว.</span>
+                            {(stepRollup.operatorDays > 0 ||
+                              stepRollup.approvalDays > 0) && (
+                              <span className="text-[9px]">
+                                <span className="text-sky-700">
+                                  ป{stepRollup.operatorDays}
+                                </span>
+                                <span className="text-slate-300">/</span>
+                                <span className="text-amber-700">
+                                  ล{stepRollup.approvalDays}
+                                </span>
+                              </span>
+                            )}
                           </span>
                         )}
                         {attachCount > 0 && (
@@ -2276,6 +2333,7 @@ export function WorkflowDiagram({
               .flat()
               .map((sub) => {
                 const atts = sub.item.attachments || [];
+                const subBd = getChecklistItemDurationBreakdown(sub.item);
                 const subDuration = formatChecklistItemDuration(sub.item);
                 return (
                   <div
@@ -2315,10 +2373,25 @@ export function WorkflowDiagram({
                       </span>
                     </div>
 
-                    {subDuration && (
-                      <div className="mt-0.5 ml-5 text-[9.5px] font-bold text-teal-700 truncate">
-                        {subDuration}
+                    {subBd.hasSplit ? (
+                      <div className="mt-0.5 ml-5 flex items-center gap-1 text-[9.5px] font-bold truncate">
+                        <span className="text-sky-700">
+                          ปฏิบัติ {subBd.operatorDays}ว.
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-amber-700">
+                          รอลงนาม {subBd.approvalDays}ว.
+                        </span>
+                        <span className="text-slate-500">
+                          ({subBd.totalDays}ว.)
+                        </span>
                       </div>
+                    ) : (
+                      subDuration && (
+                        <div className="mt-0.5 ml-5 text-[9.5px] font-bold text-teal-700 truncate">
+                          {subDuration}
+                        </div>
+                      )
                     )}
 
                     {atts.length > 0 && (

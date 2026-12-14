@@ -42,7 +42,10 @@ export interface WorkflowChecklistItem {
   text: string;
   done: boolean;
   durationDays?: number; // จำนวนวันดำเนินการ (1..999)
+  operatorDays?: number; // จำนวนวันของผู้ปฏิบัติ/ผู้รับผิดชอบ (0..999)
+  approvalDays?: number; // จำนวนวันที่รอผู้บริหารลงนาม/อนุมัติ (0..999)
   startDate?: string; // YYYY-MM-DD (optional)
+  submittedDate?: string; // YYYY-MM-DD วันส่งเสนอผู้บริหาร (optional)
   endDate?: string; // YYYY-MM-DD (optional)
   attachments?: WorkflowAttachment[];
 }
@@ -83,8 +86,26 @@ export type WorkflowPhaseScheduleMap = Partial<
   Record<WorkflowPhaseId, WorkflowPhaseSchedule>
 >;
 
+export interface ChecklistItemDurationBreakdown {
+  operatorDays: number;
+  approvalDays: number;
+  unassignedDays: number;
+  totalDays: number;
+  hasSplit: boolean;
+  source: "dates" | "split-days" | "legacy-days" | "none";
+}
+
 export interface ChecklistRollupSummary {
   totalDays: number;
+  operatorDays: number;
+  approvalDays: number;
+  unassignedDays: number;
+  operatorPercent: number;
+  approvalPercent: number;
+  unassignedPercent: number;
+  splitItemCount: number;
+  unassignedItemCount: number;
+  splitSummaryText: string;
   datedItemCount: number;
   totalItemCount: number;
   earliestStartDate?: string;
@@ -101,9 +122,54 @@ export interface PhaseDurationDisplay {
   durationText: string;
   rollupDays: number | null;
   rollupSummaryText: string;
+  operatorDays: number;
+  approvalDays: number;
+  unassignedDays: number;
+  splitSummaryText: string;
   isRollupExceedingManual: boolean;
   statusBadge: string;
   tone: "completed" | "overdue" | "active" | "upcoming" | "neutral";
+}
+
+export interface WorkflowBottleneckItem {
+  stepId: string;
+  stepOrder: number;
+  stepTitle: string;
+  phaseId: WorkflowPhaseId;
+  phaseShortTitle: string;
+  itemId: string;
+  itemIndex: number;
+  itemText: string;
+  done: boolean;
+  operatorDays: number;
+  approvalDays: number;
+  unassignedDays: number;
+  totalDays: number;
+  hasSplit: boolean;
+}
+
+export interface WorkflowPhaseBottleneckRow {
+  phaseId: WorkflowPhaseId;
+  shortTitle: string;
+  title: string;
+  stepCount: number;
+  itemCount: number;
+  operatorDays: number;
+  approvalDays: number;
+  unassignedDays: number;
+  totalDays: number;
+  operatorPercent: number;
+  approvalPercent: number;
+}
+
+export interface WorkflowBottleneckReport {
+  totals: ChecklistRollupSummary;
+  dominantSide: "operator" | "approval" | "balanced" | "unassigned" | "none";
+  phases: WorkflowPhaseBottleneckRow[];
+  topApprovalBottlenecks: WorkflowBottleneckItem[];
+  topOperatorBottlenecks: WorkflowBottleneckItem[];
+  topTotalBottlenecks: WorkflowBottleneckItem[];
+  pendingSplitItems: WorkflowBottleneckItem[];
 }
 
 export interface FiscalYearWorkflow {
@@ -776,10 +842,16 @@ function normalizeStep(raw: unknown, fallbackIndex: number): WorkflowStep | null
     if (!text) continue;
     const rawStart =
       typeof c.startDate === "string" ? c.startDate.trim() : "";
+    const rawSubmitted =
+      typeof c.submittedDate === "string" ? c.submittedDate.trim() : "";
     const rawEnd =
       typeof c.endDate === "string" ? c.endDate.trim() : "";
     const itemStartDate =
       rawStart && parseIsoDateToUtcMs(rawStart) !== null ? rawStart : undefined;
+    const itemSubmittedDate =
+      rawSubmitted && parseIsoDateToUtcMs(rawSubmitted) !== null
+        ? rawSubmitted
+        : undefined;
     const itemEndDate =
       rawEnd && parseIsoDateToUtcMs(rawEnd) !== null ? rawEnd : undefined;
     const rawDays =
@@ -789,13 +861,34 @@ function normalizeStep(raw: unknown, fallbackIndex: number): WorkflowStep | null
       c.durationDays <= 999
         ? c.durationDays
         : undefined;
+    const rawOperatorDays =
+      typeof c.operatorDays === "number" &&
+      Number.isInteger(c.operatorDays) &&
+      c.operatorDays >= 0 &&
+      c.operatorDays <= 999
+        ? c.operatorDays
+        : undefined;
+    const rawApprovalDays =
+      typeof c.approvalDays === "number" &&
+      Number.isInteger(c.approvalDays) &&
+      c.approvalDays >= 0 &&
+      c.approvalDays <= 999
+        ? c.approvalDays
+        : undefined;
     const attachments = normalizeAttachments(c.attachments);
     checklist.push({
       id: String(c.id || `chk-${fallbackIndex}-${i + 1}`).slice(0, 64),
       text,
       done: Boolean(c.done),
       ...(rawDays !== undefined ? { durationDays: rawDays } : {}),
+      ...(rawOperatorDays !== undefined
+        ? { operatorDays: rawOperatorDays }
+        : {}),
+      ...(rawApprovalDays !== undefined
+        ? { approvalDays: rawApprovalDays }
+        : {}),
       ...(itemStartDate ? { startDate: itemStartDate } : {}),
+      ...(itemSubmittedDate ? { submittedDate: itemSubmittedDate } : {}),
       ...(itemEndDate ? { endDate: itemEndDate } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     });
@@ -1418,29 +1511,188 @@ export function formatThaiDateRange(
   return "";
 }
 
-export function getChecklistItemEffectiveDays(
-  item: Pick<WorkflowChecklistItem, "durationDays" | "startDate" | "endDate">
-): number | null {
-  if (item.startDate && item.endDate) {
-    const span = calculateInclusiveDays(item.startDate, item.endDate);
-    if (span !== null) return span;
-  }
-  if (
+function isValidSplitDayCount(val: unknown): val is number {
+  return (
+    typeof val === "number" &&
+    Number.isInteger(val) &&
+    val >= 0 &&
+    val <= 999
+  );
+}
+
+/**
+ * Resolve 2-leg duration breakdown (operator work vs executive approval) with legacy fallback.
+ */
+export function getChecklistItemDurationBreakdown(
+  item: Pick<
+    WorkflowChecklistItem,
+    | "durationDays"
+    | "operatorDays"
+    | "approvalDays"
+    | "startDate"
+    | "submittedDate"
+    | "endDate"
+  >
+): ChecklistItemDurationBreakdown {
+  const validOp = isValidSplitDayCount(item.operatorDays)
+    ? item.operatorDays
+    : undefined;
+  const validAp = isValidSplitDayCount(item.approvalDays)
+    ? item.approvalDays
+    : undefined;
+  const validLegacy =
     typeof item.durationDays === "number" &&
     Number.isInteger(item.durationDays) &&
     item.durationDays >= 1 &&
     item.durationDays <= 999
-  ) {
-    return item.durationDays;
+      ? item.durationDays
+      : undefined;
+
+  const sMs = item.startDate ? parseIsoDateToUtcMs(item.startDate) : null;
+  const subMs = item.submittedDate
+    ? parseIsoDateToUtcMs(item.submittedDate)
+    : null;
+  const eMs = item.endDate ? parseIsoDateToUtcMs(item.endDate) : null;
+
+  // Case A: Full 3-point chronological calendar dates (startDate <= submittedDate <= endDate)
+  if (sMs !== null && subMs !== null && eMs !== null && sMs <= subMs && subMs <= eMs) {
+    const totalSpan = Math.round((eMs - sMs) / DAY_MS) + 1;
+    const opSpan = Math.round((subMs - sMs) / DAY_MS) + 1;
+    const apSpan = Math.max(0, totalSpan - opSpan);
+    return {
+      operatorDays: opSpan,
+      approvalDays: apSpan,
+      unassignedDays: 0,
+      totalDays: totalSpan,
+      hasSplit: true,
+      source: "dates",
+    };
   }
-  return null;
+
+  // Case B: Partial 2-point dates including submittedDate
+  if (sMs !== null && subMs !== null && sMs <= subMs && eMs === null) {
+    const opSpan = Math.round((subMs - sMs) / DAY_MS) + 1;
+    const ap = validAp ?? 0;
+    return {
+      operatorDays: opSpan,
+      approvalDays: ap,
+      unassignedDays: 0,
+      totalDays: opSpan + ap,
+      hasSplit: true,
+      source: "dates",
+    };
+  }
+  if (subMs !== null && eMs !== null && subMs <= eMs && sMs === null) {
+    const apSpan = Math.round((eMs - subMs) / DAY_MS) + 1;
+    const op = validOp ?? 0;
+    return {
+      operatorDays: op,
+      approvalDays: apSpan,
+      unassignedDays: 0,
+      totalDays: op + apSpan,
+      hasSplit: true,
+      source: "dates",
+    };
+  }
+
+  // Case C: Explicit 2-part day counts (allows 0 in either leg as long as total > 0)
+  if (validOp !== undefined || validAp !== undefined) {
+    const op = validOp ?? 0;
+    const ap = validAp ?? 0;
+    if (op + ap > 0) {
+      return {
+        operatorDays: op,
+        approvalDays: ap,
+        unassignedDays: 0,
+        totalDays: op + ap,
+        hasSplit: true,
+        source: "split-days",
+      };
+    }
+  }
+
+  // Case D: Legacy total (startDate + endDate without submittedDate, or legacy durationDays)
+  const legacySpan =
+    sMs !== null && eMs !== null && eMs >= sMs
+      ? Math.round((eMs - sMs) / DAY_MS) + 1
+      : null;
+  const legacyTotal = legacySpan ?? validLegacy ?? 0;
+  if (legacyTotal > 0) {
+    return {
+      operatorDays: 0,
+      approvalDays: 0,
+      unassignedDays: legacyTotal,
+      totalDays: legacyTotal,
+      hasSplit: false,
+      source: "legacy-days",
+    };
+  }
+
+  return {
+    operatorDays: 0,
+    approvalDays: 0,
+    unassignedDays: 0,
+    totalDays: 0,
+    hasSplit: false,
+    source: "none",
+  };
+}
+
+export function getChecklistItemEffectiveDays(
+  item: Pick<
+    WorkflowChecklistItem,
+    | "durationDays"
+    | "operatorDays"
+    | "approvalDays"
+    | "startDate"
+    | "submittedDate"
+    | "endDate"
+  >
+): number | null {
+  const bd = getChecklistItemDurationBreakdown(item);
+  return bd.totalDays > 0 ? bd.totalDays : null;
+}
+
+export function formatChecklistItemDurationCompact(
+  item: Pick<
+    WorkflowChecklistItem,
+    | "durationDays"
+    | "operatorDays"
+    | "approvalDays"
+    | "startDate"
+    | "submittedDate"
+    | "endDate"
+  >
+): string {
+  const bd = getChecklistItemDurationBreakdown(item);
+  if (bd.hasSplit) {
+    return `ปฏิบัติ ${bd.operatorDays}ว. · รอลงนาม ${bd.approvalDays}ว. (${bd.totalDays}ว.)`;
+  }
+  if (bd.totalDays > 0) {
+    return `⏱ ${bd.totalDays} วัน`;
+  }
+  return "";
 }
 
 export function formatChecklistItemDuration(
-  item: Pick<WorkflowChecklistItem, "durationDays" | "startDate" | "endDate">
+  item: Pick<
+    WorkflowChecklistItem,
+    | "durationDays"
+    | "operatorDays"
+    | "approvalDays"
+    | "startDate"
+    | "submittedDate"
+    | "endDate"
+  >
 ): string {
-  const days = getChecklistItemEffectiveDays(item);
+  const bd = getChecklistItemDurationBreakdown(item);
   const dateRange = formatThaiDateRange(item.startDate, item.endDate);
+  if (bd.hasSplit) {
+    const splitLabel = `ปฏิบัติ ${bd.operatorDays}ว. · รอลงนาม ${bd.approvalDays}ว. (รวม ${bd.totalDays} วัน)`;
+    return dateRange ? `📅 ${dateRange} · ${splitLabel}` : splitLabel;
+  }
+
+  const days = bd.totalDays > 0 ? bd.totalDays : null;
   const hasBothValidDates = Boolean(
     item.startDate &&
       item.endDate &&
@@ -1466,6 +1718,11 @@ export function computeChecklistRollup(
   items: WorkflowChecklistItem[]
 ): ChecklistRollupSummary {
   let totalDays = 0;
+  let operatorDays = 0;
+  let approvalDays = 0;
+  let unassignedDays = 0;
+  let splitItemCount = 0;
+  let unassignedItemCount = 0;
   let datedItemCount = 0;
   let earliestMs: number | null = null;
   let earliestStartDate: string | undefined;
@@ -1473,19 +1730,37 @@ export function computeChecklistRollup(
   let latestEndDate: string | undefined;
 
   for (const item of items) {
-    const effectiveDays = getChecklistItemEffectiveDays(item);
+    const bd = getChecklistItemDurationBreakdown(item);
     const sMs = item.startDate ? parseIsoDateToUtcMs(item.startDate) : null;
+    const subMs = item.submittedDate
+      ? parseIsoDateToUtcMs(item.submittedDate)
+      : null;
     const eMs = item.endDate ? parseIsoDateToUtcMs(item.endDate) : null;
 
-    if (effectiveDays !== null) {
-      totalDays += effectiveDays;
+    if (bd.totalDays > 0) {
+      totalDays += bd.totalDays;
+      operatorDays += bd.operatorDays;
+      approvalDays += bd.approvalDays;
+      unassignedDays += bd.unassignedDays;
+      if (bd.hasSplit) {
+        splitItemCount += 1;
+      } else {
+        unassignedItemCount += 1;
+      }
     }
-    if (effectiveDays !== null || sMs !== null || eMs !== null) {
+    if (bd.totalDays > 0 || sMs !== null || subMs !== null || eMs !== null) {
       datedItemCount += 1;
     }
 
-    const startCandidateMs = sMs ?? eMs;
-    const startCandidateStr = sMs !== null ? item.startDate : eMs !== null ? item.endDate : undefined;
+    const startCandidateMs = sMs ?? subMs ?? eMs;
+    const startCandidateStr =
+      sMs !== null
+        ? item.startDate
+        : subMs !== null
+          ? item.submittedDate
+          : eMs !== null
+            ? item.endDate
+            : undefined;
     if (startCandidateMs !== null && startCandidateStr) {
       if (earliestMs === null || startCandidateMs < earliestMs) {
         earliestMs = startCandidateMs;
@@ -1493,8 +1768,15 @@ export function computeChecklistRollup(
       }
     }
 
-    const endCandidateMs = eMs ?? sMs;
-    const endCandidateStr = eMs !== null ? item.endDate : sMs !== null ? item.startDate : undefined;
+    const endCandidateMs = eMs ?? subMs ?? sMs;
+    const endCandidateStr =
+      eMs !== null
+        ? item.endDate
+        : subMs !== null
+          ? item.submittedDate
+          : sMs !== null
+            ? item.startDate
+            : undefined;
     if (endCandidateMs !== null && endCandidateStr) {
       if (latestMs === null || endCandidateMs > latestMs) {
         latestMs = endCandidateMs;
@@ -1507,6 +1789,18 @@ export function computeChecklistRollup(
     earliestStartDate,
     latestEndDate
   );
+
+  const operatorPercent =
+    totalDays > 0 ? Math.round((operatorDays / totalDays) * 100) : 0;
+  const approvalPercent =
+    totalDays > 0 ? Math.round((approvalDays / totalDays) * 100) : 0;
+  const unassignedPercent =
+    totalDays > 0 ? Math.max(0, 100 - operatorPercent - approvalPercent) : 0;
+
+  const splitSummaryText =
+    operatorDays > 0 || approvalDays > 0
+      ? `ปฏิบัติ ${operatorDays}ว. · รอลงนาม ${approvalDays}ว.`
+      : "";
 
   let displayText = "";
   if (earliestStartDate || latestEndDate) {
@@ -1525,6 +1819,15 @@ export function computeChecklistRollup(
 
   return {
     totalDays,
+    operatorDays,
+    approvalDays,
+    unassignedDays,
+    operatorPercent,
+    approvalPercent,
+    unassignedPercent,
+    splitItemCount,
+    unassignedItemCount,
+    splitSummaryText,
     datedItemCount,
     totalItemCount: items.length,
     ...(earliestStartDate ? { earliestStartDate } : {}),
@@ -1645,6 +1948,10 @@ export function resolvePhaseDurationDisplay(
       durationText,
       rollupDays,
       rollupSummaryText,
+      operatorDays: rollup.operatorDays,
+      approvalDays: rollup.approvalDays,
+      unassignedDays: rollup.unassignedDays,
+      splitSummaryText: rollup.splitSummaryText,
       isRollupExceedingManual: Boolean(
         manualDurationDays && rollupDays && rollupDays > manualDurationDays
       ),
@@ -1676,6 +1983,10 @@ export function resolvePhaseDurationDisplay(
       durationText,
       rollupDays,
       rollupSummaryText,
+      operatorDays: rollup.operatorDays,
+      approvalDays: rollup.approvalDays,
+      unassignedDays: rollup.unassignedDays,
+      splitSummaryText: rollup.splitSummaryText,
       isRollupExceedingManual: false,
       statusBadge,
       tone,
@@ -1690,8 +2001,115 @@ export function resolvePhaseDurationDisplay(
     durationText: "",
     rollupDays: null,
     rollupSummaryText: "",
+    operatorDays: 0,
+    approvalDays: 0,
+    unassignedDays: 0,
+    splitSummaryText: "",
     isRollupExceedingManual: false,
     statusBadge: "",
     tone: "neutral",
+  };
+}
+
+/**
+ * Analyze all workflow steps & sub-items to pinpoint bottlenecks between operator execution vs executive approval.
+ */
+export function computeWorkflowBottleneckReport(
+  steps: WorkflowStep[]
+): WorkflowBottleneckReport {
+  const ordered = [...steps].sort((a, b) => a.order - b.order);
+  const allItems: WorkflowChecklistItem[] = [];
+  const bottleneckItems: WorkflowBottleneckItem[] = [];
+  const phaseMap = new Map<WorkflowPhaseId, WorkflowPhaseMeta>();
+  for (const pm of WORKFLOW_PHASES) {
+    phaseMap.set(pm.id, pm);
+  }
+
+  for (const step of ordered) {
+    const phaseMeta = phaseMap.get(step.phase);
+    const list = step.checklist || [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      allItems.push(item);
+      const bd = getChecklistItemDurationBreakdown(item);
+      if (bd.totalDays > 0) {
+        bottleneckItems.push({
+          stepId: step.id,
+          stepOrder: step.order,
+          stepTitle: step.title,
+          phaseId: step.phase,
+          phaseShortTitle: phaseMeta?.shortTitle || "",
+          itemId: item.id,
+          itemIndex: i,
+          itemText: item.text,
+          done: item.done,
+          operatorDays: bd.operatorDays,
+          approvalDays: bd.approvalDays,
+          unassignedDays: bd.unassignedDays,
+          totalDays: bd.totalDays,
+          hasSplit: bd.hasSplit,
+        });
+      }
+    }
+  }
+
+  const totals = computeChecklistRollup(allItems);
+  const phases: WorkflowPhaseBottleneckRow[] = WORKFLOW_PHASES.map((pm) => {
+    const phaseSteps = ordered.filter((s) => s.phase === pm.id);
+    const phaseRollup = computePhaseChecklistRollup(phaseSteps);
+    return {
+      phaseId: pm.id,
+      shortTitle: pm.shortTitle,
+      title: pm.title,
+      stepCount: phaseSteps.length,
+      itemCount: phaseRollup.totalItemCount,
+      operatorDays: phaseRollup.operatorDays,
+      approvalDays: phaseRollup.approvalDays,
+      unassignedDays: phaseRollup.unassignedDays,
+      totalDays: phaseRollup.totalDays,
+      operatorPercent: phaseRollup.operatorPercent,
+      approvalPercent: phaseRollup.approvalPercent,
+    };
+  });
+
+  let dominantSide: WorkflowBottleneckReport["dominantSide"] = "none";
+  if (totals.totalDays > 0) {
+    if (totals.operatorDays === 0 && totals.approvalDays === 0) {
+      dominantSide = "unassigned";
+    } else if (totals.approvalDays > totals.operatorDays) {
+      dominantSide = "approval";
+    } else if (totals.operatorDays > totals.approvalDays) {
+      dominantSide = "operator";
+    } else {
+      dominantSide = "balanced";
+    }
+  }
+
+  const topApprovalBottlenecks = bottleneckItems
+    .filter((b) => b.approvalDays > 0)
+    .sort((a, b) => b.approvalDays - a.approvalDays || b.totalDays - a.totalDays)
+    .slice(0, 5);
+
+  const topOperatorBottlenecks = bottleneckItems
+    .filter((b) => b.operatorDays > 0)
+    .sort((a, b) => b.operatorDays - a.operatorDays || b.totalDays - a.totalDays)
+    .slice(0, 5);
+
+  const topTotalBottlenecks = [...bottleneckItems]
+    .sort((a, b) => b.totalDays - a.totalDays || a.stepOrder - b.stepOrder)
+    .slice(0, 5);
+
+  const pendingSplitItems = bottleneckItems
+    .filter((b) => !b.hasSplit && b.unassignedDays > 0)
+    .sort((a, b) => b.unassignedDays - a.unassignedDays || a.stepOrder - b.stepOrder);
+
+  return {
+    totals,
+    dominantSide,
+    phases,
+    topApprovalBottlenecks,
+    topOperatorBottlenecks,
+    topTotalBottlenecks,
+    pendingSplitItems,
   };
 }
