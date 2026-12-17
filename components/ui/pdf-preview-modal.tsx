@@ -73,8 +73,13 @@ export function PdfPreviewModal({
     if (courseId) {
       return `/api/announcements/${courseId}?download=1`;
     }
-    if (targetUrl?.startsWith("/api/announcements/")) {
-      return `${targetUrl}?download=1`;
+    if (
+      targetUrl?.startsWith("/api/announcements/") ||
+      targetUrl?.startsWith("/api/guidelines/")
+    ) {
+      return targetUrl.includes("?")
+        ? `${targetUrl}&download=1`
+        : `${targetUrl}?download=1`;
     }
     return resolvedBlobUrl || targetUrl || "#";
   }, [courseId, targetUrl, resolvedBlobUrl]);
@@ -86,13 +91,17 @@ export function PdfPreviewModal({
     document.body.style.overflow = "hidden";
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        event.stopImmediatePropagation();
+        event.preventDefault();
+        onClose();
+      }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [isOpen, onClose]);
 
@@ -152,7 +161,7 @@ export function PdfPreviewModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-xs animate-in fade-in duration-200"
+      className="fixed inset-0 z-[90] flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-xs animate-in fade-in duration-200"
     >
       <div className="relative flex h-[94vh] w-full max-w-[1140px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-gray-200">
         {/* Top Header Bar */}

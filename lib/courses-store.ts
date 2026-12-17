@@ -9,12 +9,17 @@ import {
   DEFAULT_EXPENSES_POLICY,
   DEFAULT_GLOBAL_REGISTRATION_DATE,
   DEFAULT_GLOBAL_RESULT_DATE,
+  MAX_GUIDELINE_PDF_BYTES,
+  buildGuidelineFileApiUrl,
   getGlobalCourseSchedule,
   balanceQuotasToCapacity,
   deriveFiscalYearFromDate,
   getCourseFiscalYear,
   mergeCourseSakaConfig,
+  sanitizeCourseGuidelineFiles,
+  sanitizeCourseGuidelinesSummary,
   type Course,
+  type CourseGuidelineFile,
   type TargetGroupQuotas,
 } from "@/lib/courses";
 import { isSupabaseConfigured, getSupabaseClient } from "@/lib/supabase/client";
@@ -62,6 +67,8 @@ export function buildQuotasPayload(
     evaluationCriteria?: string[];
     satSupport?: string[];
     expensesPolicy?: string;
+    guidelinesSummary?: string[];
+    guidelineFiles?: CourseGuidelineFile[];
     documentConfig?: import("@/lib/courses").CourseDocumentConfig;
     seatsLeft?: number;
     announcementFile?: import("@/lib/courses").CourseAnnouncementFile | null;
@@ -105,6 +112,8 @@ export function buildQuotasPayload(
       ...(metadata.evaluationCriteria !== undefined ? { evaluationCriteria: metadata.evaluationCriteria } : {}),
       ...(metadata.satSupport !== undefined ? { satSupport: metadata.satSupport } : {}),
       ...(metadata.expensesPolicy !== undefined ? { expensesPolicy: metadata.expensesPolicy } : {}),
+      ...(metadata.guidelinesSummary !== undefined ? { guidelinesSummary: metadata.guidelinesSummary } : {}),
+      ...(metadata.guidelineFiles !== undefined ? { guidelineFiles: metadata.guidelineFiles } : {}),
       ...(metadata.documentConfig !== undefined ? { documentConfig: metadata.documentConfig } : {}),
       ...(metadata.seatsLeft !== undefined ? { seatsLeft: metadata.seatsLeft } : {}),
       ...(metadata.announcementFile !== undefined ? { announcementFile: metadata.announcementFile } : {}),
@@ -297,6 +306,14 @@ function mergeStoredCourses(stored: Course[]): Course[] {
         saved.expensesPolicy !== undefined
           ? saved.expensesPolicy
           : (seed?.expensesPolicy ?? DEFAULT_EXPENSES_POLICY),
+      guidelinesSummary:
+        saved.guidelinesSummary !== undefined
+          ? sanitizeCourseGuidelinesSummary(saved.guidelinesSummary)
+          : seed?.guidelinesSummary,
+      guidelineFiles:
+        saved.guidelineFiles !== undefined
+          ? sanitizeCourseGuidelineFiles(saved.guidelineFiles, saved.id)
+          : seed?.guidelineFiles,
       documentConfig: saved.documentConfig
         ? {
             photo: {
@@ -393,6 +410,8 @@ function mapCloudCourse(
         evaluationCriteria?: string[];
         satSupport?: string[];
         expensesPolicy?: string;
+        guidelinesSummary?: string[];
+        guidelineFiles?: CourseGuidelineFile[];
         documentConfig?: import("@/lib/courses").CourseDocumentConfig;
         seatsLeft?: number;
         announcementFile?: import("@/lib/courses").CourseAnnouncementFile | null;
@@ -477,6 +496,16 @@ function mapCloudCourse(
       ? cloudMeta.expensesPolicy
       : (existing?.expensesPolicy ?? seed?.expensesPolicy ?? DEFAULT_EXPENSES_POLICY);
 
+  const finalGuidelinesSummary =
+    cloudMeta && cloudMeta.guidelinesSummary !== undefined
+      ? sanitizeCourseGuidelinesSummary(cloudMeta.guidelinesSummary)
+      : existing?.guidelinesSummary ?? seed?.guidelinesSummary;
+
+  const finalGuidelineFiles =
+    cloudMeta && cloudMeta.guidelineFiles !== undefined
+      ? sanitizeCourseGuidelineFiles(cloudMeta.guidelineFiles, c.id)
+      : existing?.guidelineFiles ?? seed?.guidelineFiles;
+
   const rawSeatsLeft =
     typeof c.seats_left === "number"
       ? c.seats_left
@@ -529,6 +558,8 @@ function mapCloudCourse(
     evaluationCriteria: finalEvaluationCriteria,
     satSupport: finalSatSupport,
     expensesPolicy: finalExpensesPolicy,
+    guidelinesSummary: finalGuidelinesSummary,
+    guidelineFiles: finalGuidelineFiles,
     documentConfig: cloudDocConfig
       ? {
           photo: {
@@ -657,6 +688,8 @@ async function pushCourseToSupabase(course: Course): Promise<boolean> {
       evaluationCriteria: course.evaluationCriteria,
       satSupport: course.satSupport,
       expensesPolicy: course.expensesPolicy,
+      guidelinesSummary: course.guidelinesSummary,
+      guidelineFiles: course.guidelineFiles,
       documentConfig: course.documentConfig,
       seatsLeft: course.seatsLeft,
       announcementFile: course.announcementFile,
@@ -956,6 +989,8 @@ export type CourseUpdate = Partial<
     | "evaluationCriteria"
     | "satSupport"
     | "expensesPolicy"
+    | "guidelinesSummary"
+    | "guidelineFiles"
     | "documentConfig"
     | "announcementFile"
     | "budget"
@@ -1088,6 +1123,14 @@ export function updateCourse(
         patch.expensesPolicy !== undefined
           ? patch.expensesPolicy
           : course.expensesPolicy,
+      guidelinesSummary:
+        patch.guidelinesSummary !== undefined
+          ? sanitizeCourseGuidelinesSummary(patch.guidelinesSummary)
+          : course.guidelinesSummary,
+      guidelineFiles:
+        patch.guidelineFiles !== undefined
+          ? sanitizeCourseGuidelineFiles(patch.guidelineFiles, id)
+          : course.guidelineFiles,
       documentConfig:
         patch.documentConfig !== undefined
           ? patch.documentConfig
@@ -1150,6 +1193,8 @@ export function updateCourse(
         evaluationCriteria: updated.evaluationCriteria,
         satSupport: updated.satSupport,
         expensesPolicy: updated.expensesPolicy,
+        guidelinesSummary: updated.guidelinesSummary,
+        guidelineFiles: updated.guidelineFiles,
         documentConfig: updated.documentConfig,
         seatsLeft: updated.seatsLeft,
         announcementFile: updated.announcementFile,
@@ -1216,6 +1261,8 @@ export function updateCourse(
               evaluationCriteria: other.evaluationCriteria,
               satSupport: other.satSupport,
               expensesPolicy: other.expensesPolicy,
+              guidelinesSummary: other.guidelinesSummary,
+              guidelineFiles: other.guidelineFiles,
               documentConfig: other.documentConfig,
               seatsLeft: other.seatsLeft,
               announcementFile: other.announcementFile,
@@ -1338,6 +1385,14 @@ export function addCourse(
       data.expensesPolicy !== undefined
         ? data.expensesPolicy
         : DEFAULT_EXPENSES_POLICY,
+    guidelinesSummary:
+      data.guidelinesSummary !== undefined
+        ? sanitizeCourseGuidelinesSummary(data.guidelinesSummary)
+        : undefined,
+    guidelineFiles:
+      data.guidelineFiles !== undefined
+        ? sanitizeCourseGuidelineFiles(data.guidelineFiles, newId)
+        : undefined,
     documentConfig: data.documentConfig,
   };
 
@@ -1368,6 +1423,8 @@ export function addCourse(
         evaluationCriteria: newCourse.evaluationCriteria,
         satSupport: newCourse.satSupport,
         expensesPolicy: newCourse.expensesPolicy,
+        guidelinesSummary: newCourse.guidelinesSummary,
+        guidelineFiles: newCourse.guidelineFiles,
         documentConfig: newCourse.documentConfig,
         seatsLeft: newCourse.seatsLeft,
         budget: newCourse.budget,
@@ -1470,6 +1527,8 @@ export function updateGlobalCourseSchedule(
           evaluationCriteria: c.evaluationCriteria,
           satSupport: c.satSupport,
           expensesPolicy: c.expensesPolicy,
+          guidelinesSummary: c.guidelinesSummary,
+          guidelineFiles: c.guidelineFiles,
           documentConfig: c.documentConfig,
           seatsLeft: c.seatsLeft,
           announcementFile: c.announcementFile,
@@ -1664,5 +1723,83 @@ export function removeCourseAnnouncementPdf(courseId: number): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * อัปโหลดไฟล์ PDF หลักเกณฑ์/เอกสารประกอบสำหรับผู้สมัครขึ้น Supabase Storage (sat-documents/guidelines/)
+ * รองรับหลายไฟล์/หลักสูตร โดยคืนค่า CourseGuidelineFile เพื่อให้ Admin Dialog จัดการก่อนบันทึกจริง
+ */
+export async function uploadCourseGuidelinePdf(
+  courseId: number,
+  file: File,
+  customTitle?: string
+): Promise<CourseGuidelineFile | null> {
+  try {
+    const isPdf =
+      file.type === "application/pdf" ||
+      file.name.toLowerCase().endsWith(".pdf");
+    if (!isPdf || file.size > MAX_GUIDELINE_PDF_BYTES) {
+      return null;
+    }
+
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+
+    const id = `gl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const sanitizedFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const safeCourseId = Number.isInteger(courseId) && courseId > 0 ? courseId : 0;
+    const storagePath = `guidelines/course-${safeCourseId}-${id}-${sanitizedFileName}`;
+
+    let resolvedStoragePath: string | undefined;
+    let resolvedUrl: string | undefined;
+
+    if (isSupabaseConfigured()) {
+      const uploadedPath = await uploadDocumentToSupabaseStorage(
+        "sat-documents",
+        storagePath,
+        dataUrl
+      );
+      if (!uploadedPath) {
+        // Fail-Closed เมื่ออยู่โหมด Cloud เพื่อไม่ให้เขียน Base64 ขนาดใหญ่ลง Postgres _metadata
+        return null;
+      }
+      resolvedStoragePath = storagePath;
+      resolvedUrl = buildGuidelineFileApiUrl(safeCourseId, id, false);
+    } else {
+      // โหมดออฟไลน์จำกัดไฟล์ไม่เกิน 2 MB เพื่อป้องกัน localStorage เต็ม
+      if (file.size > 2 * 1024 * 1024) {
+        return null;
+      }
+      resolvedUrl = dataUrl;
+    }
+
+    const sizeBytes = file.size;
+    const formattedSize =
+      sizeBytes < 1024 * 1024
+        ? `${Math.max(1, Math.round(sizeBytes / 1024))} KB`
+        : `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+
+    const displayTitle =
+      (customTitle || "").trim().slice(0, 140) ||
+      file.name.replace(/\.pdf$/i, "").trim().slice(0, 140) ||
+      file.name;
+
+    return {
+      id,
+      title: displayTitle,
+      name: file.name.slice(0, 200),
+      ...(resolvedStoragePath ? { storagePath: resolvedStoragePath } : {}),
+      ...(resolvedUrl ? { dataUrl: resolvedUrl } : {}),
+      fileSize: formattedSize,
+      uploadedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    console.warn("Failed to upload course guideline PDF:", err);
+    return null;
   }
 }

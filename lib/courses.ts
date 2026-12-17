@@ -346,6 +346,139 @@ export interface CourseAnnouncementFile {
   fileSize?: string;
 }
 
+export const MAX_GUIDELINE_FILES_PER_COURSE = 5;
+export const MAX_GUIDELINE_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
+
+export interface CourseGuidelineFile {
+  id: string;
+  title: string; // ชื่อเอกสารที่แอดมินตั้งให้ผู้สมัครเห็น
+  name: string; // ชื่อไฟล์ต้นฉบับ (.pdf)
+  storagePath?: string; // guidelines/course-{id}-{fileId}-{name}.pdf
+  dataUrl?: string; // /api/guidelines/{courseId}/{fileId} หรือ Base64 Data URL (กรณีออฟไลน์)
+  fileSize?: string;
+  uploadedAt: string;
+}
+
+export function isSafeGuidelineStoragePath(rawPath: string): boolean {
+  const normalized = String(rawPath || "").trim().replace(/^\/+/, "");
+  if (!normalized || normalized.includes("..") || normalized.includes("\\")) {
+    return false;
+  }
+  return normalized.startsWith("guidelines/");
+}
+
+export function isSafeGuidelineFileId(rawId: string): boolean {
+  return /^[a-zA-Z0-9_-]{3,64}$/.test(String(rawId || "").trim());
+}
+
+export function buildGuidelineFileApiUrl(
+  courseId: number,
+  fileId: string,
+  download = false
+): string {
+  const safeCourseId = Number.isInteger(courseId) && courseId > 0 ? courseId : 0;
+  const base = `/api/guidelines/${safeCourseId}/${encodeURIComponent(fileId)}`;
+  return download ? `${base}?download=1` : base;
+}
+
+export function sanitizeCourseGuidelinesSummary(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim().slice(0, 400);
+    if (trimmed) {
+      result.push(trimmed);
+    }
+    if (result.length >= 20) break;
+  }
+  return result;
+}
+
+export function sanitizeCourseGuidelineFiles(
+  raw: unknown,
+  courseId?: number
+): CourseGuidelineFile[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const result: CourseGuidelineFile[] = [];
+
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== "object") continue;
+    const src = entry as Partial<CourseGuidelineFile>;
+    const rawId = typeof src.id === "string" ? src.id.trim() : "";
+    const id = isSafeGuidelineFileId(rawId) ? rawId : `gl-${i + 1}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const name = String(src.name ?? "").trim().slice(0, 200);
+    const title = String(src.title ?? "").trim().slice(0, 140) || name;
+    if (!name && !title) continue;
+
+    const rawStoragePath =
+      typeof src.storagePath === "string" ? src.storagePath.trim() : "";
+    const storagePath =
+      rawStoragePath && isSafeGuidelineStoragePath(rawStoragePath)
+        ? rawStoragePath.replace(/^\/+/, "")
+        : undefined;
+
+    const rawDataUrl =
+      typeof src.dataUrl === "string" ? src.dataUrl.trim() : "";
+    let dataUrl: string | undefined;
+    if (storagePath && typeof courseId === "number" && courseId > 0) {
+      dataUrl = buildGuidelineFileApiUrl(courseId, id, false);
+    } else if (
+      rawDataUrl.startsWith("/api/guidelines/") ||
+      rawDataUrl.startsWith("data:application/pdf")
+    ) {
+      dataUrl =
+        rawDataUrl.startsWith("/api/guidelines/") &&
+        typeof courseId === "number" &&
+        courseId > 0
+          ? buildGuidelineFileApiUrl(courseId, id, false)
+          : rawDataUrl;
+    }
+
+    if (!storagePath && !dataUrl) continue;
+
+    const fileSize =
+      typeof src.fileSize === "string" && src.fileSize.trim()
+        ? src.fileSize.trim().slice(0, 32)
+        : undefined;
+    const uploadedAt =
+      typeof src.uploadedAt === "string" && src.uploadedAt.trim()
+        ? src.uploadedAt.trim()
+        : new Date().toISOString();
+
+    result.push({
+      id,
+      title: title || name,
+      name: name || `${title}.pdf`,
+      ...(storagePath ? { storagePath } : {}),
+      ...(dataUrl ? { dataUrl } : {}),
+      ...(fileSize ? { fileSize } : {}),
+      uploadedAt,
+    });
+
+    if (result.length >= MAX_GUIDELINE_FILES_PER_COURSE) break;
+  }
+
+  return result;
+}
+
+export function hasCourseGuidelines(
+  course?: Pick<Course, "guidelinesSummary" | "guidelineFiles"> | null
+): boolean {
+  if (!course) return false;
+  const hasSummary =
+    Array.isArray(course.guidelinesSummary) &&
+    course.guidelinesSummary.some((line) => Boolean(line && line.trim()));
+  const hasFiles =
+    Array.isArray(course.guidelineFiles) && course.guidelineFiles.length > 0;
+  return hasSummary || hasFiles;
+}
+
 export interface Course {
   id: number;
   image: string;
@@ -369,6 +502,8 @@ export interface Course {
   evaluationCriteria?: string[];
   satSupport?: string[];
   expensesPolicy?: string;
+  guidelinesSummary?: string[];
+  guidelineFiles?: CourseGuidelineFile[];
   documentConfig?: CourseDocumentConfig;
   announcementFile?: CourseAnnouncementFile | null;
   budget?: number; // งบประมาณที่จัดสรร (บาท)

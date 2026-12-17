@@ -47,6 +47,7 @@ import {
 } from "@/lib/profile-lookup";
 import { ConflictDialog } from "@/components/register/conflict-dialog";
 import { PdpaModal } from "@/components/register/pdpa-modal";
+import { CourseGuidelinesSection } from "@/components/course/course-guidelines-section";
 import { isValidThaiIdCard } from "@/lib/validation";
 import {
   normalizeNameForMatching,
@@ -1133,6 +1134,9 @@ function RegistrationContent() {
             </div>
           </div>
         ) : null}
+
+        {/* เอกสารหลักเกณฑ์และคำแนะนำการรับสมัครสำหรับผู้สมัคร */}
+        <CourseGuidelinesSection course={course} variant="banner" />
 
         {/* Wrap the entire form to support native Enter submission and accessible form semantics */}
         <form onSubmit={handleSubmit} noValidate>

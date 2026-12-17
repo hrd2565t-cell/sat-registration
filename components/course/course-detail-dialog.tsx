@@ -12,6 +12,7 @@ import {
 } from "@/lib/courses";
 import { useCourses } from "@/lib/courses-store";
 import { useApplications } from "@/lib/applications-store";
+import { CourseGuidelinesSection } from "@/components/course/course-guidelines-section";
 
 interface CourseDetailDialogProps {
   course: Course | null;
@@ -229,6 +230,9 @@ export function CourseDetailDialog({
               </div>
             </div>
           )}
+
+          {/* Section: หลักเกณฑ์การรับสมัครและเอกสารประกอบ (อ่าน/ดาวน์โหลด) */}
+          <CourseGuidelinesSection course={course} variant="dialog" />
 
           {/* Section: วัตถุประสงค์หลักสูตร */}
           {course.courseObjective && (

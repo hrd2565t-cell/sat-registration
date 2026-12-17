@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isAdminRequestAuthorized } from "@/lib/server-auth";
+import {
+  isSafeGuidelineStoragePath,
+  sanitizeCourseGuidelineFiles,
+} from "@/lib/courses";
 
 export async function POST(request: Request) {
   try {
@@ -169,6 +173,8 @@ export async function POST(request: Request) {
             }
           }
 
+          const removedGuidelinePaths: string[] = [];
+
           // 2. Upsert active courses so new courses are inserted and existing courses are updated
           for (const c of courseList) {
             if (typeof c.id === "number") {
@@ -177,6 +183,28 @@ export async function POST(request: Request) {
                 prevQuotas._metadata && typeof prevQuotas._metadata === "object"
                   ? (prevQuotas._metadata as Record<string, unknown>)
                   : {};
+
+              if (c.guidelineFiles !== undefined) {
+                const prevFiles = sanitizeCourseGuidelineFiles(
+                  prevMeta.guidelineFiles,
+                  c.id
+                );
+                const nextFiles = sanitizeCourseGuidelineFiles(
+                  c.guidelineFiles,
+                  c.id
+                );
+                const nextPathSet = new Set(
+                  nextFiles
+                    .map((f) => f.storagePath?.trim().replace(/^\/+/, ""))
+                    .filter((p): p is string => Boolean(p))
+                );
+                for (const pf of prevFiles) {
+                  const p = pf.storagePath?.trim().replace(/^\/+/, "");
+                  if (p && isSafeGuidelineStoragePath(p) && !nextPathSet.has(p)) {
+                    removedGuidelinePaths.push(p);
+                  }
+                }
+              }
               const warningText =
                 typeof c.warningMessage === "string" ? c.warningMessage.trim() : "";
               const targetQ =
@@ -235,6 +263,12 @@ export async function POST(request: Request) {
                   ...(c.expensesPolicy !== undefined
                     ? { expensesPolicy: c.expensesPolicy }
                     : {}),
+                  ...(c.guidelinesSummary !== undefined
+                    ? { guidelinesSummary: c.guidelinesSummary }
+                    : {}),
+                  ...(c.guidelineFiles !== undefined
+                    ? { guidelineFiles: c.guidelineFiles }
+                    : {}),
                   ...(c.documentConfig !== undefined
                     ? { documentConfig: c.documentConfig }
                     : {}),
@@ -252,7 +286,7 @@ export async function POST(request: Request) {
                 },
               };
 
-              await supabase
+              const { error: upsertErr } = await supabase
                 .from("courses")
                 .upsert(
                   {
@@ -274,6 +308,43 @@ export async function POST(request: Request) {
                   },
                   { onConflict: "id" }
                 );
+              if (upsertErr) {
+                console.warn("Server Supabase course upsert error:", upsertErr.message);
+              }
+            }
+          }
+
+          // 3. Remove orphaned guideline PDFs from sat-documents only after DB upsert (Fail-Closed)
+          if (removedGuidelinePaths.length > 0) {
+            try {
+              const { data: allRows, error: refErr } = await supabase
+                .from("courses")
+                .select("id, target_quotas");
+              if (!refErr && allRows) {
+                const activePaths = new Set<string>();
+                for (const row of allRows) {
+                  const tq = row.target_quotas as Record<string, unknown> | null;
+                  const meta = tq?._metadata as Record<string, unknown> | null;
+                  const files = sanitizeCourseGuidelineFiles(
+                    meta?.guidelineFiles,
+                    row.id
+                  );
+                  for (const f of files) {
+                    const p = f.storagePath?.trim().replace(/^\/+/, "");
+                    if (p) activePaths.add(p);
+                  }
+                }
+                const unreferenced = Array.from(
+                  new Set(removedGuidelinePaths)
+                ).filter((p) => !activePaths.has(p));
+                if (unreferenced.length > 0) {
+                  await supabase.storage
+                    .from("sat-documents")
+                    .remove(unreferenced);
+                }
+              }
+            } catch (cleanupErr) {
+              console.warn("Guideline post-upsert cleanup warning:", cleanupErr);
             }
           }
         } catch (syncErr) {

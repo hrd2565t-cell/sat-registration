@@ -22,15 +22,25 @@ import {
   isLegacy50Quota,
   parseCourseDateFields,
   parseCourseDateSessions,
+  MAX_GUIDELINE_FILES_PER_COURSE,
+  MAX_GUIDELINE_PDF_BYTES,
   getCourseDocumentConfig,
   SAKA_ASSOCIATION_TARGET_GROUPS,
   SAKA_ASSOCIATION_HINT,
+  sanitizeCourseGuidelineFiles,
   type Course,
   type CourseDateFields,
+  type CourseGuidelineFile,
   type TargetGroupQuotas,
   type CourseDocumentConfig,
 } from "@/lib/courses";
-import { getSeedCourse, useCourses, uploadCourseAnnouncementPdf, type CourseUpdate } from "@/lib/courses-store";
+import {
+  getSeedCourse,
+  useCourses,
+  uploadCourseAnnouncementPdf,
+  uploadCourseGuidelinePdf,
+  type CourseUpdate,
+} from "@/lib/courses-store";
 import { useSportsEvents } from "@/lib/sports-events-store";
 import { ThaiCalendarRangePicker } from "@/components/ui/thai-calendar-picker";
 import { PdfPreviewModal } from "@/components/ui/pdf-preview-modal";
@@ -153,6 +163,25 @@ export function CourseEditDialog({
   const [expensesPolicy, setExpensesPolicy] = useState(
     course.expensesPolicy ?? ""
   );
+  const [guidelinesSummaryText, setGuidelinesSummaryText] = useState(
+    (course.guidelinesSummary ?? []).join("\n")
+  );
+  const [guidelineFiles, setGuidelineFiles] = useState<CourseGuidelineFile[]>(
+    () => sanitizeCourseGuidelineFiles(course.guidelineFiles ?? [], course.id)
+  );
+  const [pendingGuidelineFiles, setPendingGuidelineFiles] = useState<
+    Array<{ tempId: string; title: string; file: File; sizeLabel: string }>
+  >([]);
+  const [newGuidelineTitle, setNewGuidelineTitle] = useState("");
+  const [guidelineError, setGuidelineError] = useState("");
+  const guidelineInputRef = useRef<HTMLInputElement>(null);
+  const [previewGuideline, setPreviewGuideline] = useState<{
+    url: string;
+    title: string;
+    name: string;
+    fileSize?: string;
+    isBlob?: boolean;
+  } | null>(null);
   const [quotas, setQuotas] = useState<TargetGroupQuotas>(() => {
     const parsedCap = Number(course.seats?.match(/\d+/)?.[0]) || course.capacity || 40;
     const raw = course.targetQuotas ?? { ...DEFAULT_TARGET_QUOTAS };
@@ -196,7 +225,10 @@ export function CourseEditDialog({
     document.body.style.overflow = "hidden";
     const timer = window.setTimeout(() => titleRef.current?.focus(), 60);
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        if (previewPdfModal || previewGuideline) return;
+        onClose();
+      }
     };
     window.addEventListener("keydown", handleKeyDown);
 
@@ -205,7 +237,86 @@ export function CourseEditDialog({
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, previewPdfModal, previewGuideline]);
+
+  const handleCloseGuidelinePreview = () => {
+    if (previewGuideline?.isBlob) {
+      URL.revokeObjectURL(previewGuideline.url);
+    }
+    setPreviewGuideline(null);
+  };
+
+  const handleGuidelinePdfAdd = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length === 0) return;
+
+    setGuidelineError("");
+    const totalCurrent = guidelineFiles.length + pendingGuidelineFiles.length;
+    const remainingSlots = MAX_GUIDELINE_FILES_PER_COURSE - totalCurrent;
+    if (remainingSlots <= 0) {
+      setGuidelineError(
+        `แนบไฟล์หลักเกณฑ์ได้สูงสุด ${MAX_GUIDELINE_FILES_PER_COURSE} ไฟล์ต่อหลักสูตร`
+      );
+      return;
+    }
+
+    const toStage: Array<{
+      tempId: string;
+      title: string;
+      file: File;
+      sizeLabel: string;
+    }> = [];
+    for (const file of files.slice(0, remainingSlots)) {
+      const isPdf =
+        file.type === "application/pdf" ||
+        file.name.toLowerCase().endsWith(".pdf");
+      if (!isPdf) {
+        setGuidelineError("กรุณาเลือกไฟล์เอกสารนามสกุล .pdf เท่านั้น");
+        continue;
+      }
+      if (file.size > MAX_GUIDELINE_PDF_BYTES) {
+        setGuidelineError("ขนาดไฟล์ PDF แต่ละไฟล์ต้องไม่เกิน 10 MB");
+        continue;
+      }
+      const sizeLabel =
+        file.size < 1024 * 1024
+          ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+          : `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
+      const defaultTitle =
+        files.length === 1 && newGuidelineTitle.trim()
+          ? newGuidelineTitle.trim().slice(0, 140)
+          : file.name.replace(/\.pdf$/i, "").trim().slice(0, 140) || file.name;
+      toStage.push({
+        tempId: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: defaultTitle,
+        file,
+        sizeLabel,
+      });
+    }
+
+    if (files.length > remainingSlots) {
+      setGuidelineError(
+        `เลือกได้เพิ่มอีกเพียง ${remainingSlots} ไฟล์ (รวมสูงสุด ${MAX_GUIDELINE_FILES_PER_COURSE} ไฟล์/หลักสูตร)`
+      );
+    }
+
+    if (toStage.length > 0) {
+      setPendingGuidelineFiles((prev) => [...prev, ...toStage]);
+      setNewGuidelineTitle("");
+    }
+  };
+
+  const handleMoveSavedGuideline = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= guidelineFiles.length) return;
+    setGuidelineFiles((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
 
   const handleImageChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -431,6 +542,47 @@ export function CourseEditDialog({
       .split("\n")
       .map((s) => s.trim())
       .filter(Boolean);
+    const guidelineSummary = guidelinesSummaryText
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    let workingSavedGuidelines = [...guidelineFiles];
+    if (pendingGuidelineFiles.length > 0) {
+      setPdfBusy(true);
+      const uploadedItems: CourseGuidelineFile[] = [];
+      const remainingPending = [...pendingGuidelineFiles];
+      for (const pending of pendingGuidelineFiles) {
+        const uploaded = await uploadCourseGuidelinePdf(
+          course.id,
+          pending.file,
+          pending.title
+        );
+        if (!uploaded) {
+          if (uploadedItems.length > 0) {
+            workingSavedGuidelines = [...workingSavedGuidelines, ...uploadedItems];
+            setGuidelineFiles(workingSavedGuidelines);
+            setPendingGuidelineFiles(remainingPending);
+          }
+          setPdfBusy(false);
+          resetSaving();
+          setError(
+            `อัปโหลดไฟล์หลักเกณฑ์ "${pending.title}" ไม่สำเร็จ กรุณาตรวจสอบขนาดไฟล์ (≤ 10 MB) และการเชื่อมต่อแล้วลองใหม่อีกครั้ง`
+          );
+          return;
+        }
+        uploadedItems.push(uploaded);
+        const idx = remainingPending.findIndex((p) => p.tempId === pending.tempId);
+        if (idx >= 0) remainingPending.splice(idx, 1);
+      }
+      workingSavedGuidelines = sanitizeCourseGuidelineFiles(
+        [...workingSavedGuidelines, ...uploadedItems],
+        course.id > 0 ? course.id : undefined
+      );
+      setGuidelineFiles(workingSavedGuidelines);
+      setPendingGuidelineFiles([]);
+      setPdfBusy(false);
+    }
 
     let finalAnnouncement = currentAnnouncement;
     if (pdfFile) {
@@ -468,6 +620,8 @@ export function CourseEditDialog({
       evaluationCriteria: evalCrit,
       satSupport: satSup,
       expensesPolicy: expensesPolicy.trim(),
+      guidelinesSummary: guidelineSummary,
+      guidelineFiles: workingSavedGuidelines,
       documentConfig: {
         ...docConfig,
         saka: {
@@ -1518,6 +1672,223 @@ export function CourseEditDialog({
               />
             </div>
 
+            {/* Section: หลักเกณฑ์การรับสมัครและเอกสารประกอบให้ผู้สมัครดาวน์โหลด */}
+            <div className="border-t border-[#e5e7eb] pt-3 space-y-3">
+              <div>
+                <h3 className="text-[12px] font-bold text-[#16265E] flex items-center gap-1.5">
+                  <span>📘</span>
+                  <span>หลักเกณฑ์การรับสมัครและเอกสารให้ผู้สมัครดาวน์โหลด</span>
+                  <span className="ml-auto rounded-full bg-blue-50 border border-blue-200 px-2 py-0.5 text-[10px] font-bold text-[#16265E]">
+                    {guidelineFiles.length + pendingGuidelineFiles.length}/{MAX_GUIDELINE_FILES_PER_COURSE} ไฟล์ PDF
+                  </span>
+                </h3>
+                <p className="mt-0.5 text-[11px] text-[#6b7280]">
+                  แสดงในหน้าต่างรายละเอียดหลักสูตรและด้านบนหน้าลงทะเบียน (`/register`) เพื่อช่วยให้ผู้สมัครอ่านและดาวน์โหลดก่อนยื่นใบสมัคร
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="course-guidelines-summary" className={labelClass}>
+                  สรุปหลักเกณฑ์ / เงื่อนไขสำคัญสำหรับผู้สมัคร (พิมพ์บรรทัดละ 1 ข้อ — ไม่บังคับ)
+                </label>
+                <textarea
+                  id="course-guidelines-summary"
+                  value={guidelinesSummaryText}
+                  onChange={(event) => setGuidelinesSummaryText(event.target.value)}
+                  rows={3}
+                  placeholder={"เช่น เปิดรับเฉพาะผู้ที่มีรายชื่อในหนังสือเชิญของสมาคมกีฬาฯ\nผู้สมัครต้องแนบหนังสือนำส่งลงนามโดยผู้มีอำนาจของต้นสังกัด\nพิจารณาคัดเลือกตามโควตากลุ่มเป้าหมายและลำดับความจำเป็น"}
+                  className="mt-1 w-full resize-y rounded-[5px] border border-[#d1d5db] bg-white px-3 py-2 text-[12.5px] leading-relaxed text-[#1f2937] outline-none transition focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/20"
+                />
+              </div>
+
+              <div className="rounded-xl border border-dashed border-[#cbd5e1] bg-[#f8fafc] p-3 text-xs space-y-2.5">
+                <input
+                  ref={guidelineInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  multiple
+                  className="hidden"
+                  onChange={handleGuidelinePdfAdd}
+                />
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <input
+                    type="text"
+                    value={newGuidelineTitle}
+                    onChange={(e) => setNewGuidelineTitle(e.target.value)}
+                    placeholder="ชื่อเอกสารที่จะแสดง (เช่น หลักเกณฑ์การรับสมัคร, กำหนดการ)"
+                    maxLength={140}
+                    disabled={
+                      guidelineFiles.length + pendingGuidelineFiles.length >=
+                      MAX_GUIDELINE_FILES_PER_COURSE
+                    }
+                    className="h-9 flex-1 rounded-[5px] border border-[#d1d5db] bg-white px-3 text-[12px] text-[#1f2937] outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/20 disabled:bg-[#f3f4f6]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => guidelineInputRef.current?.click()}
+                    disabled={
+                      guidelineFiles.length + pendingGuidelineFiles.length >=
+                      MAX_GUIDELINE_FILES_PER_COURSE
+                    }
+                    className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-lg border border-blue-300 bg-white px-3 text-xs font-bold text-[#16265E] shadow-2xs hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                  >
+                    <span>+ เพิ่มไฟล์ PDF หลักเกณฑ์</span>
+                  </button>
+                </div>
+
+                <p className="text-[10.5px] text-[#64748b]">
+                  รองรับไฟล์ .PDF สูงสุด {MAX_GUIDELINE_FILES_PER_COURSE} ไฟล์/หลักสูตร (ไฟล์ละไม่เกิน 10 MB)
+                </p>
+
+                {guidelineError && (
+                  <p className="text-[11px] font-medium text-[#dc2626]">
+                    ⚠️ {guidelineError}
+                  </p>
+                )}
+
+                {(guidelineFiles.length > 0 || pendingGuidelineFiles.length > 0) && (
+                  <div className="space-y-1.5">
+                    {guidelineFiles.map((gf, idx) => (
+                      <div
+                        key={gf.id}
+                        className="flex flex-col gap-2 rounded-lg border border-blue-200 bg-white p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <input
+                            type="text"
+                            value={gf.title}
+                            onChange={(e) => {
+                              const nextTitle = e.target.value;
+                              setGuidelineFiles((prev) =>
+                                prev.map((item) =>
+                                  item.id === gf.id
+                                    ? { ...item, title: nextTitle }
+                                    : item
+                                )
+                              );
+                            }}
+                            maxLength={140}
+                            aria-label={`ชื่อเอกสาร ${gf.name}`}
+                            className="w-full rounded border border-slate-200 px-2 py-1 text-[11.5px] font-bold text-[#16265E] focus:border-[#1e3a8a] focus:outline-none"
+                          />
+                          <p className="truncate text-[10px] text-slate-500">
+                            📄 {gf.name} {gf.fileSize ? `(${gf.fileSize})` : ""} · บันทึกบนระบบแล้ว
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleMoveSavedGuideline(idx, -1)}
+                            disabled={idx === 0}
+                            title="เลื่อนขึ้น"
+                            className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[10.5px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-35 cursor-pointer"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveSavedGuideline(idx, 1)}
+                            disabled={idx === guidelineFiles.length - 1}
+                            title="เลื่อนลง"
+                            className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[10.5px] font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-35 cursor-pointer"
+                          >
+                            ↓
+                          </button>
+                          {gf.dataUrl && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewGuideline({
+                                  url: gf.dataUrl!,
+                                  title: gf.title || gf.name,
+                                  name: gf.name,
+                                  fileSize: gf.fileSize,
+                                })
+                              }
+                              className="rounded border border-blue-300 bg-blue-50 px-2 py-1 text-[10.5px] font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer"
+                            >
+                              👁️ ดู
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGuidelineFiles((prev) =>
+                                prev.filter((item) => item.id !== gf.id)
+                              )
+                            }
+                            className="rounded border border-red-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-red-600 hover:bg-red-50 cursor-pointer"
+                          >
+                            ลบ
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {pendingGuidelineFiles.map((pf) => (
+                      <div
+                        key={pf.tempId}
+                        className="flex flex-col gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <input
+                            type="text"
+                            value={pf.title}
+                            onChange={(e) => {
+                              const nextTitle = e.target.value;
+                              setPendingGuidelineFiles((prev) =>
+                                prev.map((item) =>
+                                  item.tempId === pf.tempId
+                                    ? { ...item, title: nextTitle }
+                                    : item
+                                )
+                              );
+                            }}
+                            maxLength={140}
+                            aria-label={`ชื่อเอกสารใหม่ ${pf.file.name}`}
+                            className="w-full rounded border border-emerald-300 bg-white px-2 py-1 text-[11.5px] font-bold text-emerald-950 focus:border-emerald-600 focus:outline-none"
+                          />
+                          <p className="truncate text-[10px] text-emerald-700">
+                            🆕 {pf.file.name} ({pf.sizeLabel}) · จะอัปโหลดเมื่อกด &ldquo;บันทึกการแก้ไข&rdquo;
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const blobUrl = URL.createObjectURL(pf.file);
+                              setPreviewGuideline({
+                                url: blobUrl,
+                                title: pf.title || pf.file.name,
+                                name: pf.file.name,
+                                fileSize: pf.sizeLabel,
+                                isBlob: true,
+                              });
+                            }}
+                            className="rounded border border-emerald-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
+                          >
+                            👁️ ดู
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingGuidelineFiles((prev) =>
+                                prev.filter((item) => item.tempId !== pf.tempId)
+                              )
+                            }
+                            className="rounded border border-red-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-red-600 hover:bg-red-50 cursor-pointer"
+                          >
+                            ยกเลิก
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* Section: เอกสารประกาศรายชื่อผู้มีสิทธิ์เข้ารับการฝึกอบรม (ลงนามโดยผู้ว่าการ กกท.) */}
             <div className="border-t border-[#e5e7eb] pt-3">
               <h3 className="text-[12px] font-bold text-[#16265E] flex items-center gap-1.5">
@@ -1662,6 +2033,18 @@ export function CourseEditDialog({
           fileSize={currentAnnouncement?.fileSize}
           title={`ประกาศรายชื่อผู้มีสิทธิ์เข้ารับการฝึกอบรม: ${course.title}`}
           subtitle="การกีฬาแห่งประเทศไทย (กกท.) · กองพัฒนาบุคลากรกีฬา ฝ่ายพัฒนากีฬาเป็นเลิศ"
+        />
+      )}
+
+      {previewGuideline && (
+        <PdfPreviewModal
+          isOpen={Boolean(previewGuideline)}
+          onClose={handleCloseGuidelinePreview}
+          pdfUrl={previewGuideline.url}
+          fileName={previewGuideline.name}
+          fileSize={previewGuideline.fileSize}
+          title={`${previewGuideline.title} — ${course.title}`}
+          subtitle="กองพัฒนาบุคลากรกีฬา ฝ่ายพัฒนากีฬาเป็นเลิศ การกีฬาแห่งประเทศไทย"
         />
       )}
     </div>
