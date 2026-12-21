@@ -527,3 +527,179 @@ export function computeProvincialAssociationCoverage(
     excludedDisabilityAssociations: finalizeSupplementaryList(disabilityMap),
   };
 }
+
+export interface CompactNationalAssociationItem {
+  id: string;
+  label: string;
+  shortName: string;
+}
+
+export interface TopParticipatedNationalAssociationItem
+  extends CompactNationalAssociationItem {
+  recordCount: number;
+  uniquePeopleCount: number;
+}
+
+export interface ExecutiveParticipatedProvinceItem {
+  provinceId: string;
+  provinceName: string;
+  recordCount: number;
+  uniquePeopleCount: number;
+  regionNameTh: string;
+}
+
+export interface ExecutiveMissingRegionGroup {
+  region: ThaiRegionKey;
+  regionNameTh: string;
+  totalProvinces: number;
+  participatedProvinces: number;
+  missingCount: number;
+  missingProvinces: string[];
+}
+
+export interface ExecutiveCoverageSummary {
+  national: {
+    regularCount: number;
+    lowCount: number;
+    noneCount: number;
+    topParticipated: TopParticipatedNationalAssociationItem[];
+    missingCompactList: CompactNationalAssociationItem[];
+  } | null;
+  provincial: {
+    participatedProvinces: ExecutiveParticipatedProvinceItem[];
+    regions: RegionCoverageSummary[];
+    missingByRegion: ExecutiveMissingRegionGroup[];
+  } | null;
+  hasMissingForAppendix: boolean;
+}
+
+/**
+ * ย่อชื่อสมาคมกีฬาแห่งประเทศไทยเฉพาะรูปแบบมาตรฐาน "สมาคมกีฬา...แห่งประเทศไทย"
+ * สำหรับแสดงในแดชบอร์ดและภาคผนวกผู้บริหาร ส่วนชื่อรูปแบบพิเศษ (เช่น ราชยานยนต์สมาคมฯ, สมาคมเพาะกาย กกท.)
+ * จะคงข้อความเดิมไว้โดยไม่ตัดทอน
+ */
+export function formatCompactNationalAssociationName(shortName: string): string {
+  const trimmed = (shortName || "").trim();
+  if (!trimmed) return "";
+  const match = trimmed.match(/^สมาคมกีฬา(.+?)แห่งประเทศไทย$/);
+  if (match && match[1]) {
+    return match[1].trim();
+  }
+  return trimmed;
+}
+
+/**
+ * จัดรูปข้อมูลความครอบคลุมสมาคมกีฬาแห่งประเทศไทยและจังหวัด
+ * ให้เหมาะสำหรับแสดงผลในรายงานสรุปผู้บริหาร (Executive Briefing) และภาคผนวกแยกหน้า
+ */
+export function buildExecutiveCoverageSummary(
+  nationalCoverage?: NationalCoverageResult,
+  provincialCoverage?: ProvincialCoverageResult
+): ExecutiveCoverageSummary {
+  const national = nationalCoverage
+    ? (() => {
+        const regularCount = nationalCoverage.items.filter(
+          (i) => i.status === "regular"
+        ).length;
+        const lowCount = nationalCoverage.items.filter(
+          (i) => i.status === "low"
+        ).length;
+        const noneCount = nationalCoverage.neverSentItems.length;
+
+        const topParticipated: TopParticipatedNationalAssociationItem[] =
+          nationalCoverage.items
+            .filter((i) => i.recordCount > 0)
+            .slice()
+            .sort((a, b) => {
+              if (b.recordCount !== a.recordCount) return b.recordCount - a.recordCount;
+              if (b.uniquePeopleCount !== a.uniquePeopleCount) {
+                return b.uniquePeopleCount - a.uniquePeopleCount;
+              }
+              return a.shortName.localeCompare(b.shortName, "th");
+            })
+            .slice(0, 5)
+            .map((item) => ({
+              id: item.id,
+              label: formatCompactNationalAssociationName(item.shortName),
+              shortName: item.shortName,
+              recordCount: item.recordCount,
+              uniquePeopleCount: item.uniquePeopleCount,
+            }));
+
+        const missingCompactList: CompactNationalAssociationItem[] =
+          nationalCoverage.neverSentItems
+            .slice()
+            .sort((a, b) => {
+              if (a.orderNo !== b.orderNo) return a.orderNo - b.orderNo;
+              return a.shortName.localeCompare(b.shortName, "th");
+            })
+            .map((item) => ({
+              id: item.id,
+              label: formatCompactNationalAssociationName(item.shortName),
+              shortName: item.shortName,
+            }));
+
+        return {
+          regularCount,
+          lowCount,
+          noneCount,
+          topParticipated,
+          missingCompactList,
+        };
+      })()
+    : null;
+
+  const provincial = provincialCoverage
+    ? (() => {
+        const participatedProvinces: ExecutiveParticipatedProvinceItem[] =
+          provincialCoverage.items
+            .filter((i) => i.recordCount > 0)
+            .slice()
+            .sort((a, b) => {
+              if (b.recordCount !== a.recordCount) return b.recordCount - a.recordCount;
+              return a.provinceName.localeCompare(b.provinceName, "th");
+            })
+            .map((item) => ({
+              provinceId: item.provinceId,
+              provinceName: item.provinceName,
+              recordCount: item.recordCount,
+              uniquePeopleCount: item.uniquePeopleCount,
+              regionNameTh: item.regionNameTh,
+            }));
+
+        const missingByRegion: ExecutiveMissingRegionGroup[] =
+          provincialCoverage.regionSummary
+            .map((reg) => {
+              const missingProvinces = provincialCoverage.neverSentItems
+                .filter((i) => i.region === reg.region)
+                .map((i) => i.provinceName)
+                .sort((a, b) => a.localeCompare(b, "th"));
+              return {
+                region: reg.region,
+                regionNameTh: reg.regionNameTh,
+                totalProvinces: reg.totalProvinces,
+                participatedProvinces: reg.participatedProvinces,
+                missingCount: missingProvinces.length,
+                missingProvinces,
+              };
+            })
+            .filter((group) => group.missingProvinces.length > 0);
+
+        return {
+          participatedProvinces,
+          regions: provincialCoverage.regionSummary,
+          missingByRegion,
+        };
+      })()
+    : null;
+
+  const hasMissingForAppendix =
+    (national?.noneCount ?? 0) > 0 ||
+    (provincial?.missingByRegion.length ?? 0) > 0;
+
+  return {
+    national,
+    provincial,
+    hasMissingForAppendix,
+  };
+}
