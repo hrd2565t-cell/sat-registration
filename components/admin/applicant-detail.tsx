@@ -767,7 +767,7 @@ export function ApplicantDetail({
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href={`/status?id=${applicant.idCard}`}
+            href={`/status?ref=${encodeURIComponent(applicant.ref)}`}
             className="inline-flex h-8 items-center rounded-[5px] border border-[#d1d5db] bg-white px-3 text-[11px] font-medium text-[#374151] transition-colors hover:bg-[#f8fafc]"
           >
             ดูมุมมองผู้สมัคร
