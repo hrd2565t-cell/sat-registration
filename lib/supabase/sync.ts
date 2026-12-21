@@ -506,6 +506,7 @@ export async function syncReviewToSupabase(
     ai?: ApplicantRecord["ai"];
     requestedDocKinds?: ApplicantDocumentKind[];
     syncAlumniProfile?: boolean;
+    alumniSyncMode?: "transfer" | "correction";
   }
 ): Promise<boolean> {
   const supabase = getSupabaseClient();
@@ -686,6 +687,8 @@ export async function syncReviewToSupabase(
           requestedDocKinds: normalizedRequestedDocKinds,
           syncAlumniProfile:
             status === "approved" ? Boolean(extra?.syncAlumniProfile) : false,
+          alumniSyncMode:
+            extra?.alumniSyncMode === "correction" ? "correction" : "transfer",
         }),
       }).catch((apiErr) => {
         console.warn("Server review API call warning:", apiErr);

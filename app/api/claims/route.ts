@@ -7,6 +7,10 @@ import {
   writeServerClaims,
   type ServerProfileClaim,
 } from "@/lib/server-claims";
+import {
+  recordServerAffiliationTransfer,
+  syncServerAffiliationCorrection,
+} from "@/lib/server-affiliation-history";
 import { getSupabaseAdminClient } from "@/lib/supabase/service";
 import { isValidThaiIdCard } from "@/lib/validation";
 
@@ -422,6 +426,10 @@ export async function PATCH(request: Request) {
     const claimId = String(body.claimId || "").trim();
     const action = body.action;
     const adminName = String(body.adminName || "เจ้าหน้าที่ กกท.").trim();
+    const affiliationMode: "transfer" | "correction" =
+      (body as { affiliationMode?: unknown }).affiliationMode === "correction"
+        ? "correction"
+        : "transfer";
 
     if (!claimId || (action !== "approve" && action !== "reject")) {
       return NextResponse.json(
@@ -486,6 +494,7 @@ export async function PATCH(request: Request) {
 
     // อัปเดตตาราง alumni ใน Supabase โดยตรงฝั่ง Server เพื่อไม่ให้พลาดแม้แอดมินเปิด /admin/claims โดยไม่ได้โหลดหน้า /alumni
     let serverUpdatedAlumniCount = 0;
+    let affiliationHistoryUpdated = false;
     if (action === "approve") {
       const supabase = getSupabaseAdminClient();
       if (supabase) {
@@ -493,70 +502,127 @@ export async function PATCH(request: Request) {
           const cleanId = String(updatedClaim.idCard || "").replace(/\D/g, "");
           const formattedId =
             cleanId.length === 13 ? formatThaiIdForQuery(cleanId) : "";
-          const matchedIdSet = new Set<string>();
+          const matchedRowsMap = new Map<
+            string,
+            {
+              id: string;
+              personnel_id: string | null;
+              affiliation: string;
+              affiliation_group: string;
+              year_be: number;
+            }
+          >();
+
+          const collectRows = (
+            rows: Array<{
+              id: string;
+              personnel_id: string | null;
+              affiliation: string;
+              affiliation_group: string;
+              year_be: number;
+            }> | null
+          ) => {
+            for (const row of rows || []) {
+              if (row.id) matchedRowsMap.set(row.id, row);
+            }
+          };
 
           if (updatedClaim.traineePersonnelId) {
             const { data: byPid } = await supabase
               .from("alumni")
-              .select("id")
+              .select("id, personnel_id, affiliation, affiliation_group, year_be")
               .eq("personnel_id", updatedClaim.traineePersonnelId);
-            for (const row of byPid || []) {
-              if (row.id) matchedIdSet.add(row.id);
-            }
+            collectRows(byPid);
           }
 
           if (cleanId.length === 13) {
             const { data: byIdCard } = await supabase
               .from("alumni")
-              .select("id")
+              .select("id, personnel_id, affiliation, affiliation_group, year_be")
               .in("id_card", [cleanId, formattedId]);
-            for (const row of byIdCard || []) {
-              if (row.id) matchedIdSet.add(row.id);
-            }
+            collectRows(byIdCard);
           }
 
-          if (matchedIdSet.size === 0 && updatedClaim.traineeId) {
+          if (matchedRowsMap.size === 0 && updatedClaim.traineeId) {
             const { data: byId } = await supabase
               .from("alumni")
-              .select("id")
+              .select("id, personnel_id, affiliation, affiliation_group, year_be")
               .eq("id", updatedClaim.traineeId);
-            for (const row of byId || []) {
-              if (row.id) matchedIdSet.add(row.id);
-            }
+            collectRows(byId);
           }
 
-          const matchedIds = Array.from(matchedIdSet);
+          const matchedRows = Array.from(matchedRowsMap.values()).sort(
+            (a, b) => b.year_be - a.year_be
+          );
+          const matchedIds = matchedRows.map((r) => r.id);
+          const latestRow = matchedRows[0];
+          const personnelKey =
+            updatedClaim.traineePersonnelId ||
+            latestRow?.personnel_id ||
+            matchedIds[0] ||
+            "";
+
           if (matchedIds.length > 0) {
             const isAffiliationChange =
               updatedClaim.requestType === "affiliation_change";
-            const nextAff =
-              updatedClaim.newAffiliation || updatedClaim.currentAffiliation;
+            const nextAff = (
+              updatedClaim.newAffiliation || updatedClaim.currentAffiliation || ""
+            ).trim();
+            const hasNewAffDiff = Boolean(
+              updatedClaim.newAffiliation &&
+                updatedClaim.newAffiliation.trim() &&
+                (updatedClaim.newAffiliation.trim() !==
+                  (updatedClaim.currentAffiliation || "").trim() ||
+                  (updatedClaim.newAffiliationGroup &&
+                    updatedClaim.newAffiliationGroup !==
+                      (updatedClaim.currentAffiliationGroup || "")))
+            );
+            const shouldRecordTransfer =
+              affiliationMode === "transfer" &&
+              (isAffiliationChange || hasNewAffDiff) &&
+              Boolean(nextAff) &&
+              Boolean(personnelKey);
 
+            // โหมด "transfer" (ค่าเริ่มต้น): ห้ามแก้ทับ affiliation/affiliation_group ของแถวประวัติปีเก่า
+            // เพื่อให้ยอดสถิติและความครอบคลุมของสมาคมเดิมในปีก่อนยังคงครบถ้วน
             const alumniUpdatePayload = isAffiliationChange
-              ? {
-                  ...(nextAff ? { affiliation: nextAff, sports_type: nextAff } : {}),
-                  ...(updatedClaim.newAffiliationGroup
-                    ? { affiliation_group: updatedClaim.newAffiliationGroup }
-                    : {}),
-                  ...(updatedClaim.email ? { email: updatedClaim.email } : {}),
-                  updated_at: now,
-                }
-              : {
-                  id_card: cleanId,
-                  ...(updatedClaim.phone ? { phone: updatedClaim.phone } : {}),
-                  ...(updatedClaim.email ? { email: updatedClaim.email } : {}),
-                  ...(updatedClaim.newAffiliation
-                    ? {
-                        affiliation: updatedClaim.newAffiliation,
-                        sports_type: updatedClaim.newAffiliation,
-                      }
-                    : {}),
-                  ...(updatedClaim.newAffiliationGroup
-                    ? { affiliation_group: updatedClaim.newAffiliationGroup }
-                    : {}),
-                  status: "active" as const,
-                  updated_at: now,
-                };
+              ? affiliationMode === "correction"
+                ? {
+                    ...(nextAff ? { affiliation: nextAff, sports_type: nextAff } : {}),
+                    ...(updatedClaim.newAffiliationGroup
+                      ? { affiliation_group: updatedClaim.newAffiliationGroup }
+                      : {}),
+                    ...(updatedClaim.email ? { email: updatedClaim.email } : {}),
+                    updated_at: now,
+                  }
+                : {
+                    ...(updatedClaim.email ? { email: updatedClaim.email } : {}),
+                    updated_at: now,
+                  }
+              : affiliationMode === "correction"
+                ? {
+                    id_card: cleanId,
+                    ...(updatedClaim.phone ? { phone: updatedClaim.phone } : {}),
+                    ...(updatedClaim.email ? { email: updatedClaim.email } : {}),
+                    ...(updatedClaim.newAffiliation
+                      ? {
+                          affiliation: updatedClaim.newAffiliation,
+                          sports_type: updatedClaim.newAffiliation,
+                        }
+                      : {}),
+                    ...(updatedClaim.newAffiliationGroup
+                      ? { affiliation_group: updatedClaim.newAffiliationGroup }
+                      : {}),
+                    status: "active" as const,
+                    updated_at: now,
+                  }
+                : {
+                    id_card: cleanId,
+                    ...(updatedClaim.phone ? { phone: updatedClaim.phone } : {}),
+                    ...(updatedClaim.email ? { email: updatedClaim.email } : {}),
+                    status: "active" as const,
+                    updated_at: now,
+                  };
 
             const { error: alumniUpErr } = await supabase
               .from("alumni")
@@ -570,6 +636,42 @@ export async function PATCH(request: Request) {
                 "PATCH /api/claims alumni update warning:",
                 alumniUpErr.message
               );
+            }
+
+            if (shouldRecordTransfer) {
+              const histRes = await recordServerAffiliationTransfer({
+                personnelKey,
+                fromAffiliation:
+                  updatedClaim.currentAffiliation || latestRow?.affiliation || "",
+                fromGroup:
+                  updatedClaim.currentAffiliationGroup ||
+                  latestRow?.affiliation_group ||
+                  undefined,
+                toAffiliation: nextAff,
+                toGroup: updatedClaim.newAffiliationGroup || undefined,
+                source: "claim_approved",
+                reason:
+                  updatedClaim.note ||
+                  (isAffiliationChange
+                    ? "ยื่นคำขอเปลี่ยนสังกัดผ่านพาสปอร์ตบุคลากร"
+                    : "อัปเดตสังกัดพร้อมคำขอยืนยันตัวตน"),
+                approvedBy: adminName,
+                nowIso: now,
+              });
+              affiliationHistoryUpdated = histRes.ok;
+            } else if (
+              affiliationMode === "correction" &&
+              (isAffiliationChange || hasNewAffDiff) &&
+              nextAff &&
+              personnelKey
+            ) {
+              const syncRes = await syncServerAffiliationCorrection({
+                personnelKey,
+                toAffiliation: nextAff,
+                toGroup: updatedClaim.newAffiliationGroup || undefined,
+                nowIso: now,
+              });
+              affiliationHistoryUpdated = syncRes.ok;
             }
           }
         } catch (alumniErr) {
@@ -619,6 +721,8 @@ export async function PATCH(request: Request) {
       claims: finalClaims,
       photoPurged: hadEvidencePhoto,
       serverUpdatedAlumniCount,
+      affiliationMode,
+      affiliationHistoryUpdated,
       emailNotification,
     });
   } catch (err) {

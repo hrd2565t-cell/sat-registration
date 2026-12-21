@@ -2,6 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 import { updatePersonProfile } from "./alumni-store";
+import { refreshAffiliationHistoryFromCloud } from "./affiliation-history-store";
+import type { AffiliationChangeMode } from "./affiliation-history";
 import { isValidThaiIdCard } from "./validation";
 import { isAdminAuthenticated } from "./admin-auth";
 
@@ -325,10 +327,13 @@ export async function submitProfileClaim(
  */
 export async function approveProfileClaim(
   claimId: string,
-  adminName = "เจ้าหน้าที่ กกท."
+  adminName = "เจ้าหน้าที่ กกท.",
+  affiliationMode: AffiliationChangeMode = "transfer"
 ): Promise<{
   success: boolean;
   updatedCount: number;
+  affiliationMode?: AffiliationChangeMode;
+  affiliationHistoryUpdated?: boolean;
   photoPurged?: boolean;
   emailSent?: boolean;
   emailProvider?: string;
@@ -339,7 +344,12 @@ export async function approveProfileClaim(
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
-      body: JSON.stringify({ claimId, action: "approve", adminName }),
+      body: JSON.stringify({
+        claimId,
+        action: "approve",
+        adminName,
+        affiliationMode,
+      }),
     });
 
     const data = (await res.json().catch(() => ({}))) as {
@@ -348,6 +358,8 @@ export async function approveProfileClaim(
       claims?: ProfileClaim[];
       photoPurged?: boolean;
       serverUpdatedAlumniCount?: number;
+      affiliationMode?: AffiliationChangeMode;
+      affiliationHistoryUpdated?: boolean;
       emailNotification?: {
         attempted?: boolean;
         sent?: boolean;
@@ -371,22 +383,41 @@ export async function approveProfileClaim(
       approvedClaim.traineePersonnelId ||
       approvedClaim.idCard ||
       approvedClaim.traineeName;
+    const effectiveMode: AffiliationChangeMode =
+      data.affiliationMode === "correction" ? "correction" : affiliationMode;
+
+    // โหมด "transfer": ไม่เขียนทับสังกัดของแถวประวัติปีเก่า (คงเครดิตสมาคมเดิมไว้)
     const updatedRecords = isAffiliationChange
-      ? updatePersonProfile(identifier, {
-          affiliation:
-            approvedClaim.newAffiliation || approvedClaim.currentAffiliation,
-          affiliationGroup: approvedClaim.newAffiliationGroup || undefined,
-          email: approvedClaim.email || undefined,
-        })
-      : updatePersonProfile(identifier, {
-          idCard: approvedClaim.idCard,
-          phone: approvedClaim.phone,
-          email: approvedClaim.email,
-          affiliation:
-            approvedClaim.newAffiliation || approvedClaim.currentAffiliation,
-          affiliationGroup: approvedClaim.newAffiliationGroup || undefined,
-          status: "active",
-        });
+      ? effectiveMode === "correction"
+        ? updatePersonProfile(identifier, {
+            affiliation:
+              approvedClaim.newAffiliation || approvedClaim.currentAffiliation,
+            affiliationGroup: approvedClaim.newAffiliationGroup || undefined,
+            email: approvedClaim.email || undefined,
+          })
+        : approvedClaim.email
+          ? updatePersonProfile(identifier, {
+              email: approvedClaim.email,
+            })
+          : 0
+      : effectiveMode === "correction"
+        ? updatePersonProfile(identifier, {
+            idCard: approvedClaim.idCard,
+            phone: approvedClaim.phone,
+            email: approvedClaim.email,
+            affiliation:
+              approvedClaim.newAffiliation || approvedClaim.currentAffiliation,
+            affiliationGroup: approvedClaim.newAffiliationGroup || undefined,
+            status: "active",
+          })
+        : updatePersonProfile(identifier, {
+            idCard: approvedClaim.idCard,
+            phone: approvedClaim.phone,
+            email: approvedClaim.email,
+            status: "active",
+          });
+
+    void refreshAffiliationHistoryFromCloud();
 
     if (Array.isArray(data.claims)) {
       hasLoadedFromCloud = true;
@@ -406,6 +437,8 @@ export async function approveProfileClaim(
           ? data.serverUpdatedAlumniCount
           : 0
       ),
+      affiliationMode: effectiveMode,
+      affiliationHistoryUpdated: Boolean(data.affiliationHistoryUpdated),
       photoPurged: Boolean(data.photoPurged ?? false),
       emailSent: Boolean(data.emailNotification?.sent),
       emailProvider: data.emailNotification?.provider,

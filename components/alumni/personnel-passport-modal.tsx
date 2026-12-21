@@ -9,6 +9,18 @@ import {
   updatePersonProfile,
   AFFILIATION_GROUPS,
 } from "@/lib/alumni-store";
+import {
+  AFFILIATION_SOURCE_LABELS,
+  buildUnifiedAffiliationTimeline,
+  getPersonnelHistoryKey,
+  normalizeAffiliationKey,
+  resolveCurrentAffiliationForPerson,
+  type AffiliationChangeMode,
+} from "@/lib/affiliation-history";
+import {
+  recordAffiliationTransferViaApi,
+  useAffiliationHistoryStore,
+} from "@/lib/affiliation-history-store";
 import { loginAdmin } from "@/lib/admin-auth";
 import { ClaimProfileModal } from "@/components/alumni/claim-profile-modal";
 import { AffiliationChangeModal } from "@/components/alumni/affiliation-change-modal";
@@ -54,12 +66,17 @@ export function PersonnelPassportModal({
   isAdmin = false,
 }: PersonnelPassportModalProps) {
   const passport = getTraineePassport(idCard, allTrainees);
-  const [activeTab, setActiveTab] = useState<"certs" | "duties">("certs");
+  const { profiles: affiliationProfiles } = useAffiliationHistoryStore();
+  const [activeTab, setActiveTab] = useState<"certs" | "duties" | "affiliations">("certs");
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editPrefix, setEditPrefix] = useState<string>("");
   const [editName, setEditName] = useState<string>("");
   const [editGroup, setEditGroup] = useState<string>("");
   const [editAffiliationName, setEditAffiliationName] = useState<string>("");
+  const [editAffiliationMode, setEditAffiliationMode] =
+    useState<AffiliationChangeMode>("transfer");
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const isSavingProfileRef = useRef(false);
   const [editPersonnelId, setEditPersonnelId] = useState<string>("");
   const [editIdCard, setEditIdCard] = useState<string>("");
   const [editStatus, setEditStatus] = useState<"active" | "inactive" | "pending_verification">("active");
@@ -79,6 +96,24 @@ export function PersonnelPassportModal({
     allDuties: [] as DutyRecord[],
     isActive: false,
   };
+
+  const resolvedAffiliation = resolveCurrentAffiliationForPerson(
+    records,
+    affiliationProfiles
+  );
+
+  const affiliationTimeline = buildUnifiedAffiliationTimeline(
+    records,
+    resolvedAffiliation.profile
+  );
+
+  const isEditAffiliationChanged = Boolean(
+    isEditingProfile &&
+      (normalizeAffiliationKey(editAffiliationName) !==
+        normalizeAffiliationKey(resolvedAffiliation.currentAffiliation) ||
+        normalizeAffiliationKey(editGroup) !==
+          normalizeAffiliationKey(resolvedAffiliation.currentAffiliationGroup))
+  );
 
   const handleStartEditProfile = () => {
     if (!isAdmin) {
@@ -100,8 +135,15 @@ export function PersonnelPassportModal({
 
       setEditPrefix(detectedPrefix);
       setEditName(detectedName.trim());
-      setEditGroup(primary.affiliationGroup || AFFILIATION_GROUPS[0]);
-      setEditAffiliationName(primary.affiliation || "");
+      setEditGroup(
+        resolvedAffiliation.currentAffiliationGroup ||
+          primary.affiliationGroup ||
+          AFFILIATION_GROUPS[0]
+      );
+      setEditAffiliationName(
+        resolvedAffiliation.currentAffiliation || primary.affiliation || ""
+      );
+      setEditAffiliationMode("transfer");
       setEditPersonnelId(primary.personnelId || "");
       setEditIdCard(primary.idCard || "");
       setEditStatus(primary.status || "active");
@@ -109,8 +151,8 @@ export function PersonnelPassportModal({
     }
   };
 
-  const handleSaveProfile = () => {
-    if (!primary) return;
+  const handleSaveProfile = async () => {
+    if (!primary || isSavingProfileRef.current) return;
     if (!editAffiliationName.trim()) {
       alert("กรุณาระบุชื่อสมาคมหรือสังกัดหน่วยงาน");
       return;
@@ -121,19 +163,65 @@ export function PersonnelPassportModal({
       return;
     }
 
-    const targetKey = primary.personnelId || primary.idCard || primary.id;
-    const count = updatePersonProfile(targetKey, {
-      prefix: editPrefix.trim(),
-      name: cleanFull,
-      affiliationGroup: editGroup,
-      affiliation: editAffiliationName.trim(),
-      idCard: editIdCard.trim() || undefined,
-      status: editStatus,
-    });
+    const nextAff = editAffiliationName.trim();
+    const nextGrp = editGroup.trim();
+    const affChanged =
+      normalizeAffiliationKey(nextAff) !==
+        normalizeAffiliationKey(resolvedAffiliation.currentAffiliation) ||
+      normalizeAffiliationKey(nextGrp) !==
+        normalizeAffiliationKey(resolvedAffiliation.currentAffiliationGroup);
 
-    setIsEditingProfile(false);
-    setToastMessage(`✓ บันทึกข้อมูลบุคลากรเรียบร้อยแล้ว (อัปเดตทุกหลักสูตร ${count} รายการ)`);
-    setTimeout(() => setToastMessage(null), 3500);
+    const targetKey = primary.personnelId || primary.idCard || primary.id;
+    const historyKey = getPersonnelHistoryKey(primary);
+
+    isSavingProfileRef.current = true;
+    setIsSavingProfile(true);
+    try {
+      const shouldOverwriteHistoryRows = !affChanged || editAffiliationMode === "correction";
+
+      const count = updatePersonProfile(targetKey, {
+        prefix: editPrefix.trim(),
+        name: cleanFull,
+        ...(shouldOverwriteHistoryRows
+          ? { affiliationGroup: nextGrp, affiliation: nextAff }
+          : {}),
+        idCard: editIdCard.trim() || undefined,
+        status: editStatus,
+      });
+
+      if (affChanged && historyKey) {
+        const res = await recordAffiliationTransferViaApi({
+          personnelKey: historyKey,
+          fromAffiliation: resolvedAffiliation.currentAffiliation || primary.affiliation,
+          fromGroup: resolvedAffiliation.currentAffiliationGroup || primary.affiliationGroup,
+          toAffiliation: nextAff,
+          toGroup: nextGrp,
+          source: "admin_edit",
+          mode: editAffiliationMode,
+          reason:
+            editAffiliationMode === "transfer"
+              ? "เจ้าหน้าที่บันทึกการย้ายสังกัดผ่านพาสปอร์ตบุคลากร"
+              : "เจ้าหน้าที่แก้ไขข้อมูลสังกัดเดิมที่พิมพ์ผิด",
+        });
+
+        if (!res.ok) {
+          window.alert(
+            `บันทึกข้อมูลบุคลากรสำเร็จ แต่ไม่สามารถบันทึกประวัติการย้ายสังกัดลง Cloud ได้: ${res.error}`
+          );
+        }
+      }
+
+      setIsEditingProfile(false);
+      setToastMessage(
+        affChanged && editAffiliationMode === "transfer"
+          ? `✓ บันทึกการย้ายสังกัดเรียบร้อยแล้ว (ประวัติอบรมปีเก่ายังคงเดิม ไม่ทับยอดสมาคมเดิม)`
+          : `✓ บันทึกข้อมูลบุคลากรเรียบร้อยแล้ว (อัปเดตทุกหลักสูตร ${count} รายการ)`
+      );
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      isSavingProfileRef.current = false;
+      setIsSavingProfile(false);
+    }
   };
 
   const handleUnlockPin = async (e: React.FormEvent) => {
@@ -237,12 +325,28 @@ export function PersonnelPassportModal({
               <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-blue-100/85">
                 {primary.personnelId && <span>🆔 รหัส {primary.personnelId}</span>}
                 {cleanId.length === 13 && <span>🪪 {maskedId}</span>}
-                {primary.affiliationGroup && (
+                {(resolvedAffiliation.currentAffiliationGroup ||
+                  primary.affiliationGroup) && (
                   <span className="rounded-md bg-white/20 px-2 py-0.5 font-bold text-amber-300">
-                    🏛️ {primary.affiliationGroup}
+                    🏛️{" "}
+                    {resolvedAffiliation.currentAffiliationGroup ||
+                      primary.affiliationGroup}
                   </span>
                 )}
-                <span>📍 {primary.affiliation}</span>
+                <span>
+                  📍{" "}
+                  {resolvedAffiliation.currentAffiliation || primary.affiliation}
+                </span>
+                {resolvedAffiliation.hasTransferred && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("affiliations")}
+                    className="rounded-md bg-indigo-500/40 hover:bg-indigo-500/60 border border-indigo-200/50 px-2 py-0.5 font-bold text-white transition-colors cursor-pointer"
+                    title={`สังกัดเดิม: ${resolvedAffiliation.previousAffiliations.join(", ")}`}
+                  >
+                    🔀 ย้ายสังกัด ({resolvedAffiliation.distinctAffiliations.length} แห่ง)
+                  </button>
+                )}
                 {primary.phone && (
                   <span
                     title={
@@ -428,6 +532,41 @@ export function PersonnelPassportModal({
                       />
                     </div>
 
+                    {isEditAffiliationChanged && (
+                      <div className="sm:col-span-2 rounded-lg border border-indigo-300/40 bg-indigo-950/50 p-2.5 text-[11px] space-y-1.5">
+                        <p className="font-bold text-amber-300">
+                          เลือกวิธีบันทึกการเปลี่ยนแปลงสังกัด:
+                        </p>
+                        <label className="flex cursor-pointer items-start gap-2 text-white">
+                          <input
+                            type="radio"
+                            name="passport-edit-aff-mode"
+                            checked={editAffiliationMode === "transfer"}
+                            onChange={() => setEditAffiliationMode("transfer")}
+                            className="mt-0.5 accent-emerald-400"
+                          />
+                          <span>
+                            <strong>🔀 ย้ายสังกัด (แนะนำ)</strong> — อัปเดตสังกัดปัจจุบันและเก็บประวัติการย้าย{" "}
+                            <span className="text-blue-200">
+                              (ไม่ทับประวัติอบรมปีเก่า ยอดสมาคมเดิมไม่หาย)
+                            </span>
+                          </span>
+                        </label>
+                        <label className="flex cursor-pointer items-start gap-2 text-blue-100">
+                          <input
+                            type="radio"
+                            name="passport-edit-aff-mode"
+                            checked={editAffiliationMode === "correction"}
+                            onChange={() => setEditAffiliationMode("correction")}
+                            className="mt-0.5 accent-amber-400"
+                          />
+                          <span>
+                            <strong>✏️ แก้ไขข้อมูลเดิมที่พิมพ์ผิด</strong> — แก้ทับชื่อสังกัดย้อนหลังในทุกหลักสูตรเดิม
+                          </span>
+                        </label>
+                      </div>
+                    )}
+
                     {/* Personnel ID (Locked & Immutable UID) */}
                     <div>
                       <label className="text-[11px] text-blue-200 font-semibold block mb-1 flex items-center justify-between">
@@ -493,11 +632,14 @@ export function PersonnelPassportModal({
                     </button>
                     <button
                       type="button"
-                      onClick={handleSaveProfile}
-                      className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 shadow-md cursor-pointer flex items-center gap-1.5"
+                      disabled={isSavingProfile}
+                      onClick={() => void handleSaveProfile()}
+                      className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50 shadow-md cursor-pointer flex items-center gap-1.5"
                     >
-                      <span>✓</span>
-                      <span>บันทึกข้อมูลบุคลากร</span>
+                      <span>{isSavingProfile ? "⏳" : "✓"}</span>
+                      <span>
+                        {isSavingProfile ? "กำลังบันทึก..." : "บันทึกข้อมูลบุคลากร"}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -541,7 +683,7 @@ export function PersonnelPassportModal({
           <button
             type="button"
             onClick={() => setActiveTab("duties")}
-            className={`flex items-center gap-2 border-b-2 py-3 px-4 transition-colors ${
+            className={`flex items-center gap-2 border-b-2 py-3 px-4 transition-colors whitespace-nowrap ${
               activeTab === "duties"
                 ? "border-[#16265E] font-bold text-[#16265E]"
                 : "border-transparent text-gray-500 hover:text-gray-700"
@@ -549,6 +691,18 @@ export function PersonnelPassportModal({
           >
             <span>🏃</span>
             <span>ประวัติการปฏิบัติหน้าที่ ({allDuties.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("affiliations")}
+            className={`flex items-center gap-2 border-b-2 py-3 px-4 transition-colors whitespace-nowrap ${
+              activeTab === "affiliations"
+                ? "border-[#16265E] font-bold text-[#16265E]"
+                : "border-transparent text-gray-500 hover:text-gray-700"
+            }`}
+          >
+            <span>🔀</span>
+            <span>ประวัติสังกัด ({affiliationTimeline.length})</span>
           </button>
         </div>
 
@@ -636,12 +790,102 @@ export function PersonnelPassportModal({
                       <span className="font-medium text-gray-800">{cert.affiliationGroup || "-"}</span>
                     </div>
                     <div className="flex items-center gap-1.5 sm:col-span-2">
-                      <span className="text-gray-400">ชื่อสมาคม/หน่วยงาน:</span>
+                      <span className="text-gray-400">สังกัด ณ ปีที่อบรม:</span>
                       <span className="font-medium text-gray-800">{cert.affiliation}</span>
                     </div>
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {activeTab === "affiliations" && (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-xs">
+                <p className="font-bold text-[#16265E]">
+                  สังกัดปัจจุบัน:{" "}
+                  <span className="text-indigo-800">
+                    {resolvedAffiliation.currentAffiliation || "-"}
+                  </span>
+                </p>
+                {resolvedAffiliation.currentAffiliationGroup && (
+                  <p className="mt-0.5 text-[11px] text-gray-600">
+                    กลุ่มหน่วยงาน: {resolvedAffiliation.currentAffiliationGroup}
+                  </p>
+                )}
+                <p className="mt-1 text-[10.5px] text-indigo-900/80">
+                  ระบบแยก &ldquo;สังกัดปัจจุบัน&rdquo; ออกจาก &ldquo;สังกัด ณ ปีที่อบรม&rdquo; เพื่อคงยอดสถิติของสมาคมกีฬาเดิมในแต่ละปีไว้ครบถ้วน
+                </p>
+              </div>
+
+              {affiliationTimeline.length === 0 ? (
+                <p className="py-6 text-center text-xs text-gray-500">
+                  ยังไม่มีข้อมูลประวัติสังกัด
+                </p>
+              ) : (
+                <div className="relative space-y-2.5 pl-4 before:absolute before:left-[7px] before:top-2 before:bottom-2 before:w-0.5 before:bg-gray-200">
+                  {affiliationTimeline.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`relative rounded-xl border p-3 text-xs ${
+                        item.isCurrent
+                          ? "border-indigo-300 bg-indigo-50/35"
+                          : item.kind === "transfer_event"
+                            ? "border-amber-200 bg-amber-50/30"
+                            : "border-gray-200 bg-white"
+                      }`}
+                    >
+                      <span
+                        className={`absolute -left-[15px] top-4 h-3 w-3 rounded-full border-2 border-white shadow-xs ${
+                          item.isCurrent
+                            ? "bg-indigo-600"
+                            : item.kind === "transfer_event"
+                              ? "bg-amber-500"
+                              : "bg-slate-400"
+                        }`}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#16265E]">
+                            พ.ศ. {item.yearBE}
+                          </span>
+                          {item.isCurrent && (
+                            <span className="rounded-md bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                              ปัจจุบัน
+                            </span>
+                          )}
+                          {item.kind === "transfer_event" && (
+                            <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 border border-amber-200">
+                              🔀 {item.source ? AFFILIATION_SOURCE_LABELS[item.source] : "ย้ายสังกัด"}
+                            </span>
+                          )}
+                        </div>
+                        {item.dateIso && (
+                          <span className="text-[10px] text-gray-400 font-mono">
+                            {new Date(item.dateIso).toLocaleDateString("th-TH")}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 font-bold text-gray-900">{item.label}</p>
+                      {item.affiliationGroup && (
+                        <p className="mt-0.5 text-[11px] text-gray-600">
+                          กลุ่มหน่วยงาน: {item.affiliationGroup}
+                        </p>
+                      )}
+                      {item.subLabel && (
+                        <p className="mt-0.5 text-[10.5px] text-gray-500">
+                          {item.subLabel}
+                        </p>
+                      )}
+                      {item.reason && (
+                        <p className="mt-1 rounded-md bg-white/80 border border-gray-100 px-2 py-1 text-[10.5px] italic text-gray-600">
+                          หมายเหตุ: {item.reason}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -923,8 +1167,11 @@ export function PersonnelPassportModal({
             id: primary.id,
             personnelId: primary.personnelId,
             name: primary.name,
-            affiliation: primary.affiliation,
-            affiliationGroup: primary.affiliationGroup,
+            affiliation:
+              resolvedAffiliation.currentAffiliation || primary.affiliation,
+            affiliationGroup:
+              resolvedAffiliation.currentAffiliationGroup ||
+              primary.affiliationGroup,
             courseTitle: primary.courseTitle,
             latestYearBE: primary.yearBE,
             totalCoursesCount: records.length,

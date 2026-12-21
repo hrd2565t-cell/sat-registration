@@ -13,6 +13,7 @@ import {
   deleteProfileClaim,
   type ProfileClaim,
 } from "@/lib/claims-store";
+import type { AffiliationChangeMode } from "@/lib/affiliation-history";
 import { formatThaiIdCard } from "@/lib/validation";
 
 export function ClaimsReviewTab() {
@@ -27,6 +28,7 @@ export function ClaimsReviewTab() {
   const [isRejectOpen, setIsRejectOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [claimModes, setClaimModes] = useState<Record<string, AffiliationChangeMode>>({});
   const isProcessingRef = useRef(false);
 
   useEffect(() => {
@@ -71,11 +73,23 @@ export function ClaimsReviewTab() {
   const handleApprove = async (claim: ProfileClaim) => {
     if (isProcessingRef.current) return;
     const isAffChange = claim.requestType === "affiliation_change";
+    const hasAffDiff = Boolean(
+      claim.newAffiliation &&
+        claim.newAffiliation.trim() &&
+        (claim.newAffiliation.trim() !== (claim.currentAffiliation || "").trim() ||
+          (claim.newAffiliationGroup &&
+            claim.newAffiliationGroup !== (claim.currentAffiliationGroup || "")))
+    );
+    const mode: AffiliationChangeMode = claimModes[claim.id] || "transfer";
+    const modeDesc =
+      mode === "correction"
+        ? "โหมดแก้ไขข้อมูลเดิม: แก้ทับสังกัดย้อนหลังในทุกหลักสูตรเดิม"
+        : "โหมดย้ายสังกัด (แนะนำ): อัปเดตสังกัดปัจจุบัน + เก็บประวัติการย้าย (ไม่ทับประวัติปีเก่า)";
     const confirmText = isAffChange
-      ? `ยืนยันการอนุมัติคำขอเปลี่ยนสังกัดของ "${claim.traineeName}" ใช่หรือไม่?\n\n1. เปลี่ยนกลุ่มหน่วยงานเป็น: ${claim.newAffiliationGroup || "-"}\n2. เปลี่ยนชื่อสังกัดเป็น: ${claim.newAffiliation || "-"}\n3. อัปเดตข้อมูลให้ครบทุกหลักสูตรในทำเนียบ กกท.${claim.email ? `\n4. ส่งอีเมลแจ้งผลไปยัง ${claim.email}` : ""}`
+      ? `ยืนยันการอนุมัติคำขอเปลี่ยนสังกัดของ "${claim.traineeName}" ใช่หรือไม่?\n\n1. กลุ่มหน่วยงานใหม่: ${claim.newAffiliationGroup || "-"}\n2. ชื่อสังกัดใหม่: ${claim.newAffiliation || "-"}\n3. ${modeDesc}${claim.email ? `\n4. ส่งอีเมลแจ้งผลไปยัง ${claim.email}` : ""}`
       : `ยืนยันการอนุมัติคำขอของ "${claim.traineeName}" ใช่หรือไม่?\n\n1. ระบบจะผูกเลขประจำตัวประชาชน 13 หลัก (${formatThaiIdCard(
           claim.idCard
-        )}) และเบอร์โทรศัพท์เข้าสู่ประวัติในทำเนียบ กกท. ทุกหลักสูตร\n2. ระบบจะลบภาพเอกสารยืนยันตัวตนออกจากเซิร์ฟเวอร์ถาวรตาม PDPA\n3. ส่งอีเมลแจ้งผล การลบเอกสาร และเชิญรายงานการปฏิบัติหน้าที่${claim.email ? ` ไปยัง ${claim.email}` : ""}`;
+        )}) และเบอร์โทรศัพท์เข้าสู่ประวัติในทำเนียบ กกท. ทุกหลักสูตร${hasAffDiff ? `\n2. ${modeDesc}` : ""}\n${hasAffDiff ? "3" : "2"}. ระบบจะลบภาพเอกสารยืนยันตัวตนออกจากเซิร์ฟเวอร์ถาวรตาม PDPA\n${hasAffDiff ? "4" : "3"}. ส่งอีเมลแจ้งผล การลบเอกสาร และเชิญรายงานการปฏิบัติหน้าที่${claim.email ? ` ไปยัง ${claim.email}` : ""}`;
     if (!confirm(confirmText)) {
       return;
     }
@@ -83,7 +97,7 @@ export function ClaimsReviewTab() {
     isProcessingRef.current = true;
     setIsProcessing(true);
     try {
-      const res = await approveProfileClaim(claim.id, "ผู้ดูแลระบบ กกท.");
+      const res = await approveProfileClaim(claim.id, "ผู้ดูแลระบบ กกท.", mode);
       if (res.success) {
         void refreshAlumniFromCloud();
         const emailNote = res.emailSent
@@ -93,7 +107,9 @@ export function ClaimsReviewTab() {
             : "";
         showToast(
           isAffChange
-            ? `✓ อนุมัติเปลี่ยนสังกัดสำเร็จ! อัปเดต ${res.updatedCount} หลักสูตร${emailNote}`
+            ? mode === "correction"
+              ? `✓ แก้ไขสังกัดเดิมย้อนหลังสำเร็จ! (${res.updatedCount} หลักสูตร)${emailNote}`
+              : `✓ บันทึกย้ายสังกัดและเก็บประวัติสำเร็จ! (ประวัติอบรมปีเก่ายังคงเดิม)${emailNote}`
             : `✓ อนุมัติและผูกสิทธิ์สำเร็จ! อัปเดต ${res.updatedCount} หลักสูตร และลบภาพเอกสารตาม PDPA แล้ว${emailNote}`
         );
       } else {
@@ -478,7 +494,45 @@ export function ClaimsReviewTab() {
 
                   {/* Actions for Pending */}
                   {claim.status === "pending" && (
-                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <div className="flex flex-col items-stretch sm:items-end gap-2 w-full sm:w-auto">
+                      {(claim.requestType === "affiliation_change" ||
+                        (claim.newAffiliation &&
+                          claim.newAffiliation.trim() !==
+                            (claim.currentAffiliation || "").trim())) && (
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-2 text-[10.5px] space-y-1 min-w-[240px]">
+                          <label className="flex cursor-pointer items-start gap-1.5 font-semibold text-indigo-950">
+                            <input
+                              type="radio"
+                              name={`claim-mode-${claim.id}`}
+                              checked={(claimModes[claim.id] || "transfer") === "transfer"}
+                              onChange={() =>
+                                setClaimModes((prev) => ({
+                                  ...prev,
+                                  [claim.id]: "transfer",
+                                }))
+                              }
+                              className="mt-0.5 accent-indigo-600"
+                            />
+                            <span>🔀 ย้ายสังกัด (แนะนำ — ไม่ทับประวัติปีเก่า)</span>
+                          </label>
+                          <label className="flex cursor-pointer items-start gap-1.5 text-slate-700">
+                            <input
+                              type="radio"
+                              name={`claim-mode-${claim.id}`}
+                              checked={(claimModes[claim.id] || "transfer") === "correction"}
+                              onChange={() =>
+                                setClaimModes((prev) => ({
+                                  ...prev,
+                                  [claim.id]: "correction",
+                                }))
+                              }
+                              className="mt-0.5 accent-amber-600"
+                            />
+                            <span>✏️ แก้ไขข้อมูลเดิมที่พิมพ์ผิด (ทับย้อนหลัง)</span>
+                          </label>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 w-full sm:w-auto">
                       <button
                         type="button"
                         disabled={isProcessing}
@@ -508,6 +562,7 @@ export function ClaimsReviewTab() {
                       >
                         ปฏิเสธ
                       </button>
+                      </div>
                     </div>
                   )}
 

@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { parseAffiliationString } from "@/lib/affiliation-helpers";
+import {
+  recordServerAffiliationTransfer,
+  syncServerAffiliationCorrection,
+} from "@/lib/server-affiliation-history";
 import { getSupabaseAdminClient } from "@/lib/supabase/service";
 import { isAdminRequestAuthorized } from "@/lib/server-auth";
 import type { Database, Json } from "@/lib/supabase/types";
@@ -33,6 +37,7 @@ export async function POST(request: Request) {
       courseId,
       requestedDocKinds,
       syncAlumniProfile = false,
+      alumniSyncMode = "transfer",
     } = body as {
       ref: string;
       status: "approved" | "reserve" | "rejected" | "action_required" | "pending";
@@ -43,7 +48,10 @@ export async function POST(request: Request) {
       courseId?: number;
       requestedDocKinds?: string[];
       syncAlumniProfile?: boolean;
+      alumniSyncMode?: "transfer" | "correction";
     };
+    const effectiveSyncMode: "transfer" | "correction" =
+      alumniSyncMode === "correction" ? "correction" : "transfer";
 
     if (!ref || !status) {
       return NextResponse.json(
@@ -118,6 +126,7 @@ export async function POST(request: Request) {
     let targetCourseId = courseId;
     let appRowForSync: {
       course_id: number;
+      course_title: string;
       id_card: string;
       affiliation: string;
       phone: string;
@@ -127,7 +136,7 @@ export async function POST(request: Request) {
     if (!targetCourseId || (status === "approved" && syncAlumniProfile)) {
       const { data: appRow } = await supabase
         .from("applications")
-        .select("course_id, id_card, affiliation, phone, email")
+        .select("course_id, course_title, id_card, affiliation, phone, email")
         .eq("ref", ref)
         .maybeSingle();
       if (appRow) {
@@ -217,8 +226,10 @@ export async function POST(request: Request) {
     }
 
     // 4. อัปเดตสังกัด (ข้อ 3.1), กลุ่มหน่วยงาน, เบอร์โทร และอีเมลเข้าทำเนียบศิษย์เก่าเฉพาะเมื่อแอดมินอนุมัติและยืนยันเท่านั้น
+    // โหมด "transfer" (ค่าเริ่มต้น): ไม่ทับสังกัดในแถวประวัติปีเก่า บันทึกเป็น "สังกัดปัจจุบัน + ประวัติการย้ายสังกัด" แทน
     // บังคับจับคู่ด้วยเลขบัตรประชาชน 13 หลักตรงกัน 100% เท่านั้น (ไม่จับคู่ด้วยชื่อ และไม่เปลี่ยน status เดิม)
     let alumniSyncedCount = 0;
+    let affiliationHistoryUpdated = false;
     if (status === "approved" && syncAlumniProfile && appRowForSync) {
       try {
         const cleanId = String(appRowForSync.id_card || "").replace(/\D/g, "");
@@ -226,15 +237,25 @@ export async function POST(request: Request) {
           const formattedId = formatThaiIdForAlumniQuery(cleanId);
           const { data: byIdRows, error: findErr } = await supabase
             .from("alumni")
-            .select("id, personnel_id")
-            .in("id_card", [cleanId, formattedId]);
+            .select("id, personnel_id, affiliation, affiliation_group, year_be")
+            .in("id_card", [cleanId, formattedId])
+            .order("year_be", { ascending: false });
 
           if (!findErr && Array.isArray(byIdRows) && byIdRows.length > 0) {
-            const matchedIdSet = new Set<string>();
+            const matchedRowsMap = new Map<
+              string,
+              {
+                id: string;
+                personnel_id: string | null;
+                affiliation: string;
+                affiliation_group: string;
+                year_be: number;
+              }
+            >();
             const personnelIds = new Set<string>();
 
             for (const row of byIdRows) {
-              if (row.id) matchedIdSet.add(row.id);
+              if (row.id) matchedRowsMap.set(row.id, row);
               if (row.personnel_id && row.personnel_id.trim()) {
                 personnelIds.add(row.personnel_id.trim());
               }
@@ -243,14 +264,22 @@ export async function POST(request: Request) {
             if (personnelIds.size > 0) {
               const { data: byPidRows } = await supabase
                 .from("alumni")
-                .select("id")
-                .in("personnel_id", Array.from(personnelIds));
+                .select("id, personnel_id, affiliation, affiliation_group, year_be")
+                .in("personnel_id", Array.from(personnelIds))
+                .order("year_be", { ascending: false });
               for (const row of byPidRows || []) {
-                if (row.id) matchedIdSet.add(row.id);
+                if (row.id) matchedRowsMap.set(row.id, row);
               }
             }
 
-            const matchedIds = Array.from(matchedIdSet);
+            const matchedRows = Array.from(matchedRowsMap.values()).sort(
+              (a, b) => b.year_be - a.year_be
+            );
+            const matchedIds = matchedRows.map((r) => r.id);
+            const latestRow = matchedRows[0];
+            const personnelKey =
+              latestRow?.personnel_id?.trim() || matchedIds[0] || "";
+
             if (matchedIds.length > 0) {
               const parsed = parseAffiliationString(appRowForSync.affiliation);
               const nextGroup = parsed.group;
@@ -258,27 +287,78 @@ export async function POST(request: Request) {
               const cleanPhone = String(appRowForSync.phone || "").trim();
               const cleanEmail = String(appRowForSync.email || "").trim();
 
-              const { error: alumniUpErr } = await supabase
-                .from("alumni")
-                .update({
-                  affiliation: nextAffiliation,
-                  sports_type: nextAffiliation,
-                  affiliation_group: nextGroup,
-                  ...(cleanPhone.replace(/\D/g, "").length >= 9
-                    ? { phone: cleanPhone }
-                    : {}),
-                  ...(cleanEmail ? { email: cleanEmail } : {}),
-                  updated_at: nowIso,
-                })
-                .in("id", matchedIds);
+              const contactUpdate = {
+                ...(cleanPhone.replace(/\D/g, "").length >= 9
+                  ? { phone: cleanPhone }
+                  : {}),
+                ...(cleanEmail ? { email: cleanEmail } : {}),
+                updated_at: nowIso,
+              };
 
-              if (!alumniUpErr) {
-                alumniSyncedCount = matchedIds.length;
+              if (effectiveSyncMode === "correction") {
+                const { error: alumniUpErr } = await supabase
+                  .from("alumni")
+                  .update({
+                    affiliation: nextAffiliation,
+                    sports_type: nextAffiliation,
+                    affiliation_group: nextGroup,
+                    ...contactUpdate,
+                  })
+                  .in("id", matchedIds);
+
+                if (!alumniUpErr) {
+                  alumniSyncedCount = matchedIds.length;
+                } else {
+                  console.warn(
+                    "Server alumni sync on approval warning:",
+                    alumniUpErr.message
+                  );
+                }
+
+                if (personnelKey) {
+                  const syncRes = await syncServerAffiliationCorrection({
+                    personnelKey,
+                    toAffiliation: nextAffiliation,
+                    toGroup: nextGroup,
+                    nowIso,
+                  });
+                  affiliationHistoryUpdated = syncRes.ok;
+                }
               } else {
-                console.warn(
-                  "Server alumni sync on approval warning:",
-                  alumniUpErr.message
-                );
+                // transfer mode: update contact fields only on old rows; keep historical affiliation untouched
+                if (Object.keys(contactUpdate).length > 1) {
+                  const { error: alumniUpErr } = await supabase
+                    .from("alumni")
+                    .update(contactUpdate)
+                    .in("id", matchedIds);
+                  if (!alumniUpErr) {
+                    alumniSyncedCount = matchedIds.length;
+                  } else {
+                    console.warn(
+                      "Server alumni contact sync on approval warning:",
+                      alumniUpErr.message
+                    );
+                  }
+                } else {
+                  alumniSyncedCount = matchedIds.length;
+                }
+
+                if (personnelKey && nextAffiliation) {
+                  const histRes = await recordServerAffiliationTransfer({
+                    personnelKey,
+                    fromAffiliation: latestRow?.affiliation || "",
+                    fromGroup: latestRow?.affiliation_group || undefined,
+                    toAffiliation: nextAffiliation,
+                    toGroup: nextGroup,
+                    source: "application_approved",
+                    applicationRef: ref,
+                    courseTitle: appRowForSync.course_title || undefined,
+                    reason: "อนุมัติใบสมัครอบรมรอบใหม่ในสังกัดใหม่",
+                    approvedBy: reviewer,
+                    nowIso,
+                  });
+                  affiliationHistoryUpdated = histRes.ok;
+                }
               }
             }
           }
@@ -295,6 +375,8 @@ export async function POST(request: Request) {
       directAppUpdateSuccess,
       courseReviewsUpdated,
       alumniSyncedCount,
+      alumniSyncMode: effectiveSyncMode,
+      affiliationHistoryUpdated,
       timestamp: nowIso,
       message: `บันทึกสถานะ "${status}" ของผู้สมัคร ${ref} สำเร็จ`,
     });

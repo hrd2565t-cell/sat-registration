@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { getCurrentThaiYearBE } from "@/lib/affiliation-history";
+import { findServerCurrentAffiliationByKeys } from "@/lib/server-affiliation-history";
 import { getSupabaseAdminClient } from "@/lib/supabase/service";
 import { isValidThaiIdCard } from "@/lib/validation";
 import {
@@ -112,6 +114,7 @@ export async function POST(request: Request) {
     // 2. หากไม่มีใบสมัครในรอบปัจจุบัน ให้ค้นหาจากทำเนียบบุคลากร (alumni)
     let matchedAlumni: {
       id: string;
+      personnel_id: string | null;
       name: string;
       phone: string | null;
       email: string | null;
@@ -125,7 +128,7 @@ export async function POST(request: Request) {
       const { data: alumniRows, error: alumniErr } = await supabase
         .from("alumni")
         .select(
-          "id, name, phone, email, affiliation, affiliation_group, course_title, year_be"
+          "id, personnel_id, name, phone, email, affiliation, affiliation_group, course_title, year_be"
         )
         .in("id_card", [cleanId, formattedId])
         .order("year_be", { ascending: false });
@@ -277,6 +280,30 @@ export async function POST(request: Request) {
       );
     }
 
+    let resolvedAlumniAff = matchedAlumni?.affiliation || "";
+    let resolvedAlumniGroup = matchedAlumni?.affiliation_group || "";
+    if (!bestApp && matchedAlumni) {
+      try {
+        const currentProfile = await findServerCurrentAffiliationByKeys([
+          matchedAlumni.personnel_id,
+          matchedAlumni.id,
+        ]);
+        if (currentProfile?.currentAffiliation) {
+          const profileYearBE = Math.max(
+            getCurrentThaiYearBE(currentProfile.updatedAt),
+            ...currentProfile.history.map((h) => h.yearBE)
+          );
+          if (profileYearBE >= matchedAlumni.year_be) {
+            resolvedAlumniAff = currentProfile.currentAffiliation;
+            resolvedAlumniGroup =
+              currentProfile.currentAffiliationGroup || resolvedAlumniGroup;
+          }
+        }
+      } catch (histErr) {
+        console.warn("lookup-profile affiliation history warning:", histErr);
+      }
+    }
+
     const profile = bestApp
       ? {
           name: bestApp.record.name,
@@ -288,11 +315,11 @@ export async function POST(request: Request) {
       : {
           name: matchedAlumni!.name,
           affiliation:
-            matchedAlumni!.affiliation &&
-            matchedAlumni!.affiliation_group &&
-            matchedAlumni!.affiliation !== matchedAlumni!.affiliation_group
-              ? `${matchedAlumni!.affiliation_group} (${matchedAlumni!.affiliation})`
-              : matchedAlumni!.affiliation_group || matchedAlumni!.affiliation || "",
+            resolvedAlumniAff &&
+            resolvedAlumniGroup &&
+            resolvedAlumniAff !== resolvedAlumniGroup
+              ? `${resolvedAlumniGroup} (${resolvedAlumniAff})`
+              : resolvedAlumniGroup || resolvedAlumniAff || "",
           position: "",
           phone: matchedAlumni!.phone || "",
           email: matchedAlumni!.email || "",

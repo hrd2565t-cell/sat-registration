@@ -6,6 +6,11 @@ import {
   type AlumniTransferItemPayload,
   type AlumniTransferOptions,
 } from "@/lib/alumni-transfer";
+import {
+  getPersonnelHistoryKey,
+  normalizeAffiliationKey,
+} from "@/lib/affiliation-history";
+import { recordServerAffiliationTransfer } from "@/lib/server-affiliation-history";
 import { isAdminRequestAuthorized } from "@/lib/server-auth";
 import { getSupabaseAdminClient } from "@/lib/supabase/service";
 import type { Database, Json } from "@/lib/supabase/types";
@@ -257,6 +262,59 @@ export async function POST(request: Request) {
             { status: 500 }
           );
         }
+      }
+
+      // บันทึกประวัติการย้ายสังกัดอัตโนมัติ (แบบ non-fatal) หากศิษย์เก่ากลับมาอบรมหลักสูตรใหม่ในสังกัดใหม่
+      try {
+        const priorByPid = new Map<string, HistoricalTrainee>();
+        const priorByIdCard = new Map<string, HistoricalTrainee>();
+        for (const prev of existingTrainees) {
+          const pid = prev.personnelId?.trim();
+          if (pid) {
+            const cur = priorByPid.get(pid);
+            if (!cur || prev.yearBE >= cur.yearBE) priorByPid.set(pid, prev);
+          }
+          const cleanPrevId = (prev.idCard || "").replace(/\D/g, "");
+          if (cleanPrevId.length === 13) {
+            const cur = priorByIdCard.get(cleanPrevId);
+            if (!cur || prev.yearBE >= cur.yearBE) priorByIdCard.set(cleanPrevId, prev);
+          }
+        }
+
+        for (const inserted of toInsert) {
+          const pid = inserted.personnelId?.trim();
+          const cleanId = (inserted.idCard || "").replace(/\D/g, "");
+          const prior =
+            (pid ? priorByPid.get(pid) : undefined) ||
+            (cleanId.length === 13 ? priorByIdCard.get(cleanId) : undefined);
+          if (!prior) continue;
+
+          const affDiff =
+            normalizeAffiliationKey(prior.affiliation) !==
+            normalizeAffiliationKey(inserted.affiliation);
+          const groupDiff =
+            normalizeAffiliationKey(prior.affiliationGroup) !==
+            normalizeAffiliationKey(inserted.affiliationGroup);
+          if (!affDiff && !groupDiff) continue;
+
+          const personnelKey = getPersonnelHistoryKey(prior) || getPersonnelHistoryKey(inserted);
+          if (!personnelKey || !inserted.affiliation.trim()) continue;
+
+          await recordServerAffiliationTransfer({
+            personnelKey,
+            fromAffiliation: prior.affiliation,
+            fromGroup: prior.affiliationGroup,
+            toAffiliation: inserted.affiliation,
+            toGroup: inserted.affiliationGroup,
+            yearBE: inserted.yearBE,
+            source: "course_transfer",
+            courseTitle: inserted.courseTitle,
+            reason: `พบการเปลี่ยนสังกัดเมื่อโอนรายชื่อผู้ผ่านการอบรมหลักสูตร ${inserted.courseTitle} (พ.ศ. ${inserted.yearBE})`,
+            approvedBy: "ระบบโอนรายชื่อ กกท.",
+          });
+        }
+      } catch (histErr) {
+        console.warn("transfer-alumni affiliation history warning:", histErr);
       }
     }
 

@@ -10,6 +10,11 @@ import {
   updatePersonAffiliation,
   isCloudConfigured,
 } from "@/lib/alumni-store";
+import {
+  resolveCurrentAffiliationForPerson,
+  type ResolvedPersonAffiliation,
+} from "@/lib/affiliation-history";
+import { useAffiliationHistoryStore } from "@/lib/affiliation-history-store";
 import { loginAdmin } from "@/lib/admin-auth";
 import * as XLSX from "xlsx";
 import { DataCleansingModal } from "./data-cleansing-modal";
@@ -131,7 +136,18 @@ export function AlumniDirectoryTab({
   };
 
   // Group into clean unique personnel (deduplicated profiles)
+  const { profiles: affiliationProfiles } = useAffiliationHistoryStore();
   const uniquePersons = useMemo(() => groupTraineesByPerson(trainees), [trainees]);
+  const resolvedAffMap = useMemo(() => {
+    const map = new Map<string, ResolvedPersonAffiliation>();
+    for (const p of uniquePersons) {
+      map.set(
+        p.personnelId,
+        resolveCurrentAffiliationForPerson(p.records, affiliationProfiles)
+      );
+    }
+    return map;
+  }, [uniquePersons, affiliationProfiles]);
 
   const availableYears = useMemo(() => getAvailableAlumniYears(trainees), [trainees]);
   const latestYearBE = availableYears[0] || 2569;
@@ -219,11 +235,25 @@ export function AlumniDirectoryTab({
   // 1. Filtered for Person View (1 row per unique individual)
   const filteredPersons = useMemo(() => {
     const list = uniquePersons.filter((p) => {
+      const resolved = resolvedAffMap.get(p.personnelId);
+      const effectiveAff = resolved?.currentAffiliation || p.affiliation;
+      const effectiveGroup = resolved?.currentAffiliationGroup || p.affiliationGroup;
+
       if (search.trim()) {
         const query = search.trim().toLowerCase();
         const matchName = p.name.toLowerCase().includes(query);
-        const matchOrg = p.affiliation?.toLowerCase().includes(query);
-        const matchGroup = p.affiliationGroup?.toLowerCase().includes(query);
+        const matchOrg =
+          effectiveAff?.toLowerCase().includes(query) ||
+          Boolean(
+            resolved?.distinctAffiliations.some((aff) =>
+              aff.toLowerCase().includes(query)
+            )
+          );
+        const matchGroup =
+          effectiveGroup?.toLowerCase().includes(query) ||
+          p.records.some((r) =>
+            r.affiliationGroup?.toLowerCase().includes(query)
+          );
         const matchId = p.personnelId?.toLowerCase().includes(query);
         const matchCourses = p.courses.some((c) => c.courseTitle.toLowerCase().includes(query));
 
@@ -248,7 +278,11 @@ export function AlumniDirectoryTab({
         }
       }
 
-      if (selectedGroup !== "all" && p.affiliationGroup !== selectedGroup) {
+      if (
+        selectedGroup !== "all" &&
+        effectiveGroup !== selectedGroup &&
+        !p.records.some((r) => r.affiliationGroup === selectedGroup)
+      ) {
         return false;
       }
 
@@ -277,7 +311,7 @@ export function AlumniDirectoryTab({
     }
 
     return list;
-  }, [uniquePersons, search, selectedYear, selectedGroup, selectedCourse, selectedStatus, sortBy]);
+  }, [uniquePersons, resolvedAffMap, search, selectedYear, selectedGroup, selectedCourse, selectedStatus, sortBy]);
 
   // 2. Filtered for Certification Record View (all training certification rows)
   const filteredRecords = useMemo(() => {
@@ -894,15 +928,28 @@ export function AlumniDirectoryTab({
                             <div className="flex items-center gap-1.5 group/grp">
                               <span
                                 className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold border ${getGroupBadgeClass(
-                                  p.affiliationGroup
+                                  resolvedAffMap.get(p.personnelId)
+                                    ?.currentAffiliationGroup || p.affiliationGroup
                                 )}`}
                               >
-                                {p.affiliationGroup || "หน่วยงานภายนอก"}
+                                {resolvedAffMap.get(p.personnelId)
+                                  ?.currentAffiliationGroup ||
+                                  p.affiliationGroup ||
+                                  "หน่วยงานภายนอก"}
                               </span>
                               {isAdmin && (
                                 <button
                                   type="button"
-                                  onClick={() => handleStartEditGroup(p.personnelId, p.name, p.affiliationGroup || "หน่วยงานภายนอก")}
+                                  onClick={() =>
+                                    handleStartEditGroup(
+                                      p.personnelId,
+                                      p.name,
+                                      resolvedAffMap.get(p.personnelId)
+                                        ?.currentAffiliationGroup ||
+                                        p.affiliationGroup ||
+                                        "หน่วยงานภายนอก"
+                                    )
+                                  }
                                   className="rounded p-1 text-gray-400 hover:text-[#16265E] hover:bg-blue-50 transition-all cursor-pointer text-xs"
                                   title="แก้ไขกลุ่มหน่วยงาน (Admin)"
                                 >
@@ -913,9 +960,36 @@ export function AlumniDirectoryTab({
                           )}
                         </td>
                         <td className="py-3 px-3.5">
-                          <p className="font-semibold text-gray-800 max-w-xs line-clamp-2" title={p.affiliation}>
-                            {p.affiliation}
+                          <p
+                            className="font-semibold text-gray-800 max-w-xs line-clamp-2"
+                            title={
+                              resolvedAffMap.get(p.personnelId)
+                                ?.currentAffiliation || p.affiliation
+                            }
+                          >
+                            {resolvedAffMap.get(p.personnelId)
+                              ?.currentAffiliation || p.affiliation}
                           </p>
+                          {resolvedAffMap.get(p.personnelId)?.hasTransferred && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenPassport(p.personnelId)}
+                              className="mt-1 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-100 transition-colors cursor-pointer"
+                              title={`ประวัติสังกัดเดิม: ${resolvedAffMap
+                                .get(p.personnelId)
+                                ?.previousAffiliations.join(", ")}`}
+                            >
+                              <span>🔀</span>
+                              <span>
+                                ย้ายสังกัด (
+                                {
+                                  resolvedAffMap.get(p.personnelId)
+                                    ?.distinctAffiliations.length
+                                }{" "}
+                                แห่ง)
+                              </span>
+                            </button>
+                          )}
                         </td>
 
                         {/* Accumulated Course Badges */}

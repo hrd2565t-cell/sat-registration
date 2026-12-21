@@ -42,6 +42,14 @@ import { useCourses } from "@/lib/courses-store";
 import { useNationalAssociationsStore } from "@/lib/associations-store";
 import { AssociationAutocompleteInput } from "@/components/register/association-autocomplete-input";
 import {
+  useAffiliationHistoryStore,
+  refreshAffiliationHistoryFromCloud,
+} from "@/lib/affiliation-history-store";
+import {
+  resolveCurrentAffiliationForPerson,
+  type AffiliationChangeMode,
+} from "@/lib/affiliation-history";
+import {
   AFFILIATION_GROUP_OPTIONS,
   buildAffiliationSuggestions,
   buildAlumniSyncDiffFromApplication,
@@ -237,6 +245,7 @@ export function ApplicantDetail({
   const cloudLoaded = useApplicationsCloudLoaded();
   const { courses } = useCourses();
   const { trainees } = useAlumniStore();
+  const { profiles: affiliationProfiles } = useAffiliationHistoryStore();
   const { associations: nationalAssociations } = useNationalAssociationsStore();
   const router = useRouter();
   const mounted = useMounted();
@@ -478,7 +487,18 @@ export function ApplicantDetail({
     const passport = getTraineePassport(cleanId, trainees);
     if (!passport) return null;
 
-    const diff = buildAlumniSyncDiffFromApplication(applicant, passport.primary);
+    const resolvedAff = resolveCurrentAffiliationForPerson(
+      passport.records,
+      affiliationProfiles
+    );
+    const baseline = {
+      ...passport.primary,
+      affiliation: resolvedAff.currentAffiliation || passport.primary.affiliation,
+      affiliationGroup:
+        resolvedAff.currentAffiliationGroup || passport.primary.affiliationGroup,
+    };
+
+    const diff = buildAlumniSyncDiffFromApplication(applicant, baseline);
     if (!diff.hasAnyChange) return null;
 
     return {
@@ -497,7 +517,7 @@ export function ApplicantDetail({
       currentEmail: diff.currentEmail,
       nextEmail: diff.nextEmail,
     };
-  }, [applicant, trainees]);
+  }, [applicant, trainees, affiliationProfiles]);
 
   if (!applicant) {
     if (!mounted || !cloudLoaded) {
@@ -551,13 +571,18 @@ export function ApplicantDetail({
   const handleDecision = (
     reason: string,
     requestedDocKinds?: ApplicantDocumentKind[],
-    options?: { syncAlumniProfile?: boolean }
+    options?: {
+      syncAlumniProfile?: boolean;
+      alumniSyncMode?: AffiliationChangeMode;
+    }
   ) => {
     if (!decision) return;
     const shouldSyncAlumni =
       decision === "approved" &&
       Boolean(options?.syncAlumniProfile) &&
       Boolean(alumniSyncPreview);
+    const syncMode: AffiliationChangeMode =
+      options?.alumniSyncMode === "correction" ? "correction" : "transfer";
 
     reviewApplication(
       applicant.ref,
@@ -566,29 +591,46 @@ export function ApplicantDetail({
       adminUser.name,
       undefined,
       requestedDocKinds,
-      { syncAlumniProfile: shouldSyncAlumni }
+      { syncAlumniProfile: shouldSyncAlumni, alumniSyncMode: syncMode }
     );
 
     if (shouldSyncAlumni && alumniSyncPreview) {
       const cleanId = applicant.idCard.replace(/\D/g, "");
       if (cleanId.length === 13) {
-        updatePersonProfile(cleanId, {
-          affiliationGroup: alumniSyncPreview.nextGroup,
-          affiliation: alumniSyncPreview.nextAffiliation,
-          ...(alumniSyncPreview.phoneChanged && alumniSyncPreview.nextPhone
-            ? { phone: alumniSyncPreview.nextPhone }
-            : {}),
-          ...(alumniSyncPreview.emailChanged && alumniSyncPreview.nextEmail
-            ? { email: alumniSyncPreview.nextEmail }
-            : {}),
-        });
+        if (syncMode === "correction") {
+          updatePersonProfile(cleanId, {
+            affiliationGroup: alumniSyncPreview.nextGroup,
+            affiliation: alumniSyncPreview.nextAffiliation,
+            ...(alumniSyncPreview.phoneChanged && alumniSyncPreview.nextPhone
+              ? { phone: alumniSyncPreview.nextPhone }
+              : {}),
+            ...(alumniSyncPreview.emailChanged && alumniSyncPreview.nextEmail
+              ? { email: alumniSyncPreview.nextEmail }
+              : {}),
+          });
+        } else if (alumniSyncPreview.phoneChanged || alumniSyncPreview.emailChanged) {
+          // โหมด "transfer": อัปเดตเฉพาะข้อมูลติดต่อบนแถวเดิม ไม่ทับสังกัดประวัติปีเก่า
+          updatePersonProfile(cleanId, {
+            ...(alumniSyncPreview.phoneChanged && alumniSyncPreview.nextPhone
+              ? { phone: alumniSyncPreview.nextPhone }
+              : {}),
+            ...(alumniSyncPreview.emailChanged && alumniSyncPreview.nextEmail
+              ? { email: alumniSyncPreview.nextEmail }
+              : {}),
+          });
+        }
+        window.setTimeout(() => {
+          void refreshAffiliationHistoryFromCloud();
+        }, 700);
       }
     }
 
     setNotice(
       decision === "approved"
         ? shouldSyncAlumni
-          ? "อนุมัติผู้สมัครและอัปเดตสังกัดในทำเนียบศิษย์เก่าเรียบร้อยแล้ว"
+          ? syncMode === "correction"
+            ? "อนุมัติผู้สมัครและแก้ไขสังกัดย้อนหลังในทำเนียบศิษย์เก่าเรียบร้อยแล้ว"
+            : "อนุมัติผู้สมัครและบันทึกการย้ายสังกัด (คงประวัติปีเก่าไว้) เรียบร้อยแล้ว"
           : "อนุมัติผู้สมัครเรียบร้อยแล้ว"
         : decision === "reserve"
           ? "จัดเข้าบัญชีรายชื่อสำรองเรียบร้อยแล้ว"

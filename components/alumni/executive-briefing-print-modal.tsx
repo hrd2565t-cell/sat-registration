@@ -13,6 +13,8 @@ import {
   type NationalCoverageResult,
   type ProvincialCoverageResult,
 } from "@/lib/association-coverage";
+import { countTransferredPersonnel } from "@/lib/affiliation-history";
+import { useAffiliationHistoryStore } from "@/lib/affiliation-history-store";
 import type {
   AggregatedAdminMetrics,
   AnnualOutcomeRecord,
@@ -57,6 +59,7 @@ export function ExecutiveBriefingPrintModal({
 }: ExecutiveBriefingPrintModalProps) {
   const printDocRef = useRef<HTMLDivElement>(null);
   const [includeAppendix, setIncludeAppendix] = useState(false);
+  const { profiles: affiliationProfiles } = useAffiliationHistoryStore();
 
   const coverageDigest = useMemo(
     () => buildExecutiveCoverageSummary(nationalCoverage, provincialCoverage),
@@ -76,6 +79,11 @@ export function ExecutiveBriefingPrintModal({
     }
     return trainees;
   }, [trainees, selectedYear]);
+
+  const transferredPersonnelCount = useMemo(
+    () => countTransferredPersonnel(scopedTrainees, affiliationProfiles),
+    [scopedTrainees, affiliationProfiles]
+  );
 
   const l1ReactionPct =
     selectedYear && selectedYear !== "all"
@@ -566,6 +574,12 @@ export function ExecutiveBriefingPrintModal({
                     </div>
                   )}
                 </div>
+                {transferredPersonnelCount > 0 && (
+                  <p className="mt-2 rounded-lg border border-indigo-100 bg-indigo-50/50 px-2.5 py-1.5 text-[10.5px] text-indigo-950">
+                    <strong>หมายเหตุ:</strong> นับความครอบคลุมตามสังกัด ณ ปีที่เข้าอบรมจริงเพื่อให้สถิติรายปีคงเดิมไม่สูญหาย (พบประวัติบุคลากรย้ายสังกัดข้ามหน่วยงาน{" "}
+                    <strong className="font-mono">{transferredPersonnelCount}</strong> คน)
+                  </p>
+                )}
               </div>
             )}
 

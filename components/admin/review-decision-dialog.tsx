@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { AffiliationChangeMode } from "@/lib/affiliation-history";
 import type { ApplicantDocumentKind } from "@/lib/applications-store";
 
 export type ReviewDecision = "approved" | "reserve" | "rejected" | "action_required";
@@ -84,7 +85,10 @@ export function ReviewDecisionDialog({
   onConfirm: (
     reason: string,
     requestedDocKinds?: ApplicantDocumentKind[],
-    options?: { syncAlumniProfile?: boolean }
+    options?: {
+      syncAlumniProfile?: boolean;
+      alumniSyncMode?: AffiliationChangeMode;
+    }
   ) => void;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -95,6 +99,8 @@ export function ReviewDecisionDialog({
   const [syncAlumniChecked, setSyncAlumniChecked] = useState(
     Boolean(alumniSyncPreview)
   );
+  const [alumniSyncMode, setAlumniSyncMode] =
+    useState<AffiliationChangeMode>("transfer");
   const [error, setError] = useState("");
 
   const docOptions = useMemo(
@@ -174,6 +180,7 @@ export function ReviewDecisionDialog({
       {
         syncAlumniProfile:
           approved && Boolean(alumniSyncPreview) && syncAlumniChecked,
+        alumniSyncMode,
       }
     );
   };
@@ -431,9 +438,42 @@ export function ReviewDecisionDialog({
                 className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-[#16a34a]"
               />
               <span className="text-[11px] font-semibold leading-snug text-[#166534]">
-                อัปเดตสังกัดและข้อมูลติดต่อล่าสุดเข้าทำเนียบศิษย์เก่า (/alumni) ครบทุกหลักสูตรพร้อมกัน
+                อัปเดตสังกัดปัจจุบันและข้อมูลติดต่อเข้าทำเนียบศิษย์เก่า (/alumni)
               </span>
             </label>
+            {syncAlumniChecked &&
+              (alumniSyncPreview.affiliationChanged ||
+                alumniSyncPreview.groupChanged) && (
+                <div className="ml-5 space-y-1 rounded-md border border-[#bbf7d0] bg-white/85 p-2 text-[10.5px]">
+                  <label className="flex cursor-pointer items-start gap-1.5 font-semibold text-[#14532d]">
+                    <input
+                      type="radio"
+                      name="review-alumni-sync-mode"
+                      checked={alumniSyncMode === "transfer"}
+                      onChange={() => setAlumniSyncMode("transfer")}
+                      className="mt-0.5 accent-[#16a34a]"
+                    />
+                    <span>
+                      🔀 ย้ายสังกัด (แนะนำ) — อัปเดตเฉพาะสังกัดปัจจุบัน + เก็บประวัติการย้าย{" "}
+                      <span className="font-normal text-[#475569]">
+                        (ไม่ทับประวัติอบรมปีเก่า ยอดสมาคมเดิมไม่หาย)
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-1.5 text-[#334155]">
+                    <input
+                      type="radio"
+                      name="review-alumni-sync-mode"
+                      checked={alumniSyncMode === "correction"}
+                      onChange={() => setAlumniSyncMode("correction")}
+                      className="mt-0.5 accent-[#d97706]"
+                    />
+                    <span>
+                      ✏️ แก้ไขข้อมูลเดิมที่พิมพ์ผิด — แก้ทับชื่อสังกัดย้อนหลังในทุกหลักสูตรเดิม
+                    </span>
+                  </label>
+                </div>
+              )}
             <p className="pl-5 text-[10px] leading-snug text-[#4d7c0f]">
               หากไม่ต้องการเปลี่ยนสังกัดหลักในทำเนียบ (เช่น ส่งตัวมาอบรมชั่วคราว) สามารถนำเครื่องหมายถูกออกได้
             </p>
