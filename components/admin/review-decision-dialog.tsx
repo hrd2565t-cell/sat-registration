@@ -11,6 +11,23 @@ export interface ApplicableDocOption {
   isAttached?: boolean;
 }
 
+export interface AlumniSyncPreview {
+  personnelId?: string;
+  totalCourses: number;
+  currentGroup: string;
+  currentAffiliation: string;
+  nextGroup: string;
+  nextAffiliation: string;
+  groupChanged: boolean;
+  affiliationChanged: boolean;
+  phoneChanged: boolean;
+  emailChanged: boolean;
+  currentPhone?: string;
+  nextPhone?: string;
+  currentEmail?: string;
+  nextEmail?: string;
+}
+
 const DEFAULT_DOC_OPTIONS: ApplicableDocOption[] = [
   { key: "photo", label: "รูปถ่ายหน้าตรง ถ่ายไม่เกิน 6 เดือน" },
   { key: "cover", label: "หนังสือนำส่งจากต้นสังกัดหรือสมาคมกีฬา" },
@@ -52,6 +69,7 @@ export function ReviewDecisionDialog({
   defaultReason = "",
   applicableDocOptions,
   defaultRequestedDocKinds,
+  alumniSyncPreview,
   onClose,
   onConfirm,
 }: {
@@ -61,14 +79,22 @@ export function ReviewDecisionDialog({
   defaultReason?: string;
   applicableDocOptions?: ApplicableDocOption[];
   defaultRequestedDocKinds?: ApplicantDocumentKind[];
+  alumniSyncPreview?: AlumniSyncPreview | null;
   onClose: () => void;
-  onConfirm: (reason: string, requestedDocKinds?: ApplicantDocumentKind[]) => void;
+  onConfirm: (
+    reason: string,
+    requestedDocKinds?: ApplicantDocumentKind[],
+    options?: { syncAlumniProfile?: boolean }
+  ) => void;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [reason, setReason] = useState(defaultReason);
   const [selectedDocKinds, setSelectedDocKinds] = useState<
     ApplicantDocumentKind[]
   >(defaultRequestedDocKinds ?? []);
+  const [syncAlumniChecked, setSyncAlumniChecked] = useState(
+    Boolean(alumniSyncPreview)
+  );
   const [error, setError] = useState("");
 
   const docOptions = useMemo(
@@ -142,7 +168,14 @@ export function ReviewDecisionDialog({
       actionRequired && trimmed.length < 3
         ? buildReasonFromDocKinds(selectedDocKinds)
         : trimmed;
-    onConfirm(finalReason, actionRequired ? selectedDocKinds : undefined);
+    onConfirm(
+      finalReason,
+      actionRequired ? selectedDocKinds : undefined,
+      {
+        syncAlumniProfile:
+          approved && Boolean(alumniSyncPreview) && syncAlumniChecked,
+      }
+    );
   };
 
   return (
@@ -323,6 +356,87 @@ export function ReviewDecisionDialog({
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {approved && alumniSyncPreview && (
+          <div className="mt-3 rounded-lg border border-[#bbf7d0] bg-[#f0fdf4] p-3 text-[11.5px] text-[#14532d] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <p className="font-bold text-[#166534]">
+                🔄 พบประวัติศิษย์เก่าในทำเนียบ กกท.
+              </p>
+              <span className="rounded bg-[#dcfce7] px-1.5 py-0.5 text-[10px] font-semibold text-[#15803d]">
+                เลขบัตร 13 หลักตรงกัน · {alumniSyncPreview.totalCourses} หลักสูตร
+              </span>
+            </div>
+
+            <div className="space-y-1 rounded-md border border-[#dcfce7] bg-white/85 p-2 text-[11px] text-[#334155]">
+              {alumniSyncPreview.groupChanged && (
+                <p>
+                  <span className="font-semibold text-[#64748b]">กลุ่มหน่วยงาน:</span>{" "}
+                  <span className="line-through text-[#94a3b8]">
+                    {alumniSyncPreview.currentGroup || "-"}
+                  </span>{" "}
+                  →{" "}
+                  <strong className="text-[#15803d]">
+                    {alumniSyncPreview.nextGroup}
+                  </strong>
+                </p>
+              )}
+              {alumniSyncPreview.affiliationChanged && (
+                <p>
+                  <span className="font-semibold text-[#64748b]">
+                    ชื่อสมาคม / สังกัด (ข้อ 3.1):
+                  </span>{" "}
+                  <span className="line-through text-[#94a3b8]">
+                    {alumniSyncPreview.currentAffiliation || "-"}
+                  </span>{" "}
+                  →{" "}
+                  <strong className="text-[#15803d]">
+                    {alumniSyncPreview.nextAffiliation}
+                  </strong>
+                </p>
+              )}
+              {alumniSyncPreview.phoneChanged && (
+                <p>
+                  <span className="font-semibold text-[#64748b]">เบอร์โทร:</span>{" "}
+                  <span className="line-through text-[#94a3b8]">
+                    {alumniSyncPreview.currentPhone || "-"}
+                  </span>{" "}
+                  →{" "}
+                  <strong className="text-[#15803d]">
+                    {alumniSyncPreview.nextPhone}
+                  </strong>
+                </p>
+              )}
+              {alumniSyncPreview.emailChanged && (
+                <p className="truncate">
+                  <span className="font-semibold text-[#64748b]">อีเมล:</span>{" "}
+                  <span className="line-through text-[#94a3b8]">
+                    {alumniSyncPreview.currentEmail || "-"}
+                  </span>{" "}
+                  →{" "}
+                  <strong className="text-[#15803d]">
+                    {alumniSyncPreview.nextEmail}
+                  </strong>
+                </p>
+              )}
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-2 pt-0.5">
+              <input
+                type="checkbox"
+                checked={syncAlumniChecked}
+                onChange={(e) => setSyncAlumniChecked(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-[#16a34a]"
+              />
+              <span className="text-[11px] font-semibold leading-snug text-[#166534]">
+                อัปเดตสังกัดและข้อมูลติดต่อล่าสุดเข้าทำเนียบศิษย์เก่า (/alumni) ครบทุกหลักสูตรพร้อมกัน
+              </span>
+            </label>
+            <p className="pl-5 text-[10px] leading-snug text-[#4d7c0f]">
+              หากไม่ต้องการเปลี่ยนสังกัดหลักในทำเนียบ (เช่น ส่งตัวมาอบรมชั่วคราว) สามารถนำเครื่องหมายถูกออกได้
+            </p>
           </div>
         )}
 

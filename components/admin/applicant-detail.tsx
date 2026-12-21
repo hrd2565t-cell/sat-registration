@@ -8,6 +8,7 @@ import { DocumentPreviewDialog } from "@/components/admin/document-preview-dialo
 import { DeleteApplicantDialog } from "@/components/admin/delete-applicant-dialog";
 import {
   ReviewDecisionDialog,
+  type AlumniSyncPreview,
   type ReviewDecision,
 } from "@/components/admin/review-decision-dialog";
 import { StatusBadge } from "@/components/admin/status-badge";
@@ -31,13 +32,19 @@ import {
 import { adminUser } from "@/lib/admin-data";
 import { getDocumentFromStorage } from "@/lib/document-storage";
 import { resolveSupabaseDocumentUrl } from "@/lib/supabase/sync";
-import { useAlumniStore, addTrainee } from "@/lib/alumni-store";
+import {
+  useAlumniStore,
+  addTrainee,
+  getTraineePassport,
+  updatePersonProfile,
+} from "@/lib/alumni-store";
 import { useCourses } from "@/lib/courses-store";
 import { useNationalAssociationsStore } from "@/lib/associations-store";
 import { AssociationAutocompleteInput } from "@/components/register/association-autocomplete-input";
 import {
   AFFILIATION_GROUP_OPTIONS,
   buildAffiliationSuggestions,
+  buildAlumniSyncDiffFromApplication,
   formatFullAffiliation,
   getSubAffiliationFieldMeta,
   parseAffiliationString,
@@ -457,6 +464,41 @@ export function ApplicantDetail({
     );
   }, [trainees, applicant, currentCourse?.title]);
 
+  // ตรวจสอบการเปลี่ยนแปลงสังกัด (ข้อ 3.1), กลุ่มหน่วยงาน, เบอร์โทร และอีเมล เทียบกับทำเนียบศิษย์เก่า
+  // จับคู่ด้วยเลขบัตรประชาชน 13 หลักตรงกัน 100% เท่านั้น (ไม่จับคู่ด้วยชื่อ)
+  const alumniSyncPreview = useMemo<AlumniSyncPreview | null>(() => {
+    if (!applicant) return null;
+    const cleanId = applicant.idCard.replace(/\D/g, "");
+    if (cleanId.length !== 13) return null;
+    const hasExactIdMatch = trainees.some(
+      (t) => t.idCard && t.idCard.replace(/\D/g, "") === cleanId
+    );
+    if (!hasExactIdMatch) return null;
+
+    const passport = getTraineePassport(cleanId, trainees);
+    if (!passport) return null;
+
+    const diff = buildAlumniSyncDiffFromApplication(applicant, passport.primary);
+    if (!diff.hasAnyChange) return null;
+
+    return {
+      personnelId: passport.primary.personnelId,
+      totalCourses: passport.totalCourses,
+      currentGroup: diff.currentGroup,
+      currentAffiliation: diff.currentAffiliation,
+      nextGroup: diff.nextGroup,
+      nextAffiliation: diff.nextAffiliation,
+      groupChanged: diff.groupChanged,
+      affiliationChanged: diff.affiliationChanged,
+      phoneChanged: diff.phoneChanged,
+      emailChanged: diff.emailChanged,
+      currentPhone: diff.currentPhone,
+      nextPhone: diff.nextPhone,
+      currentEmail: diff.currentEmail,
+      nextEmail: diff.nextEmail,
+    };
+  }, [applicant, trainees]);
+
   if (!applicant) {
     if (!mounted || !cloudLoaded) {
       return (
@@ -508,20 +550,46 @@ export function ApplicantDetail({
 
   const handleDecision = (
     reason: string,
-    requestedDocKinds?: ApplicantDocumentKind[]
+    requestedDocKinds?: ApplicantDocumentKind[],
+    options?: { syncAlumniProfile?: boolean }
   ) => {
     if (!decision) return;
+    const shouldSyncAlumni =
+      decision === "approved" &&
+      Boolean(options?.syncAlumniProfile) &&
+      Boolean(alumniSyncPreview);
+
     reviewApplication(
       applicant.ref,
       decision,
       reason,
       adminUser.name,
       undefined,
-      requestedDocKinds
+      requestedDocKinds,
+      { syncAlumniProfile: shouldSyncAlumni }
     );
+
+    if (shouldSyncAlumni && alumniSyncPreview) {
+      const cleanId = applicant.idCard.replace(/\D/g, "");
+      if (cleanId.length === 13) {
+        updatePersonProfile(cleanId, {
+          affiliationGroup: alumniSyncPreview.nextGroup,
+          affiliation: alumniSyncPreview.nextAffiliation,
+          ...(alumniSyncPreview.phoneChanged && alumniSyncPreview.nextPhone
+            ? { phone: alumniSyncPreview.nextPhone }
+            : {}),
+          ...(alumniSyncPreview.emailChanged && alumniSyncPreview.nextEmail
+            ? { email: alumniSyncPreview.nextEmail }
+            : {}),
+        });
+      }
+    }
+
     setNotice(
       decision === "approved"
-        ? "อนุมัติผู้สมัครเรียบร้อยแล้ว"
+        ? shouldSyncAlumni
+          ? "อนุมัติผู้สมัครและอัปเดตสังกัดในทำเนียบศิษย์เก่าเรียบร้อยแล้ว"
+          : "อนุมัติผู้สมัครเรียบร้อยแล้ว"
         : decision === "reserve"
           ? "จัดเข้าบัญชีรายชื่อสำรองเรียบร้อยแล้ว"
           : decision === "action_required"
@@ -1597,6 +1665,7 @@ export function ApplicantDetail({
               ? `ขอความกรุณาแนบเอกสารเพิ่มเติม: ${docAudit.missingRequiredLabels.join(", ")}`
               : undefined
           }
+          alumniSyncPreview={decision === "approved" ? alumniSyncPreview : null}
           onClose={() => setDecision(null)}
           onConfirm={handleDecision}
         />

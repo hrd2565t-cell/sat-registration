@@ -49,11 +49,7 @@ import { ConflictDialog } from "@/components/register/conflict-dialog";
 import { PdpaModal } from "@/components/register/pdpa-modal";
 import { CourseGuidelinesSection } from "@/components/course/course-guidelines-section";
 import { isValidThaiIdCard } from "@/lib/validation";
-import {
-  normalizeNameForMatching,
-  updatePersonProfile,
-  useAlumniStore,
-} from "@/lib/alumni-store";
+import { useAlumniStore } from "@/lib/alumni-store";
 import { saveDocumentToStorage } from "@/lib/document-storage";
 import { compressImageFile } from "@/lib/image-compression";
 
@@ -174,26 +170,6 @@ function RegistrationContent() {
   const [prefix, setPrefix] = useState<string>("นาย");
   const [name, setName] = useState("");
   const [idCard, setIdCard] = useState("");
-
-  const priorTraineeRecords = useMemo(() => {
-    const digits = idCard.replace(/\D/g, "");
-    if (digits.length === 13) {
-      const byId = trainees.filter((t) => t.idCard.replace(/\D/g, "") === digits);
-      if (byId.length > 0) return byId;
-    }
-    const cleanInputName = name.trim();
-    if (cleanInputName.length >= 3) {
-      const normInput = normalizeNameForMatching(`${prefix} ${cleanInputName}`);
-      const normRaw = normalizeNameForMatching(cleanInputName);
-      if (normInput || normRaw) {
-        return trainees.filter((t) => {
-          const normT = normalizeNameForMatching(t.name);
-          return normT && (normT === normInput || normT === normRaw);
-        });
-      }
-    }
-    return [];
-  }, [idCard, name, prefix, trainees]);
 
   const { associations: nationalAssociations } = useNationalAssociationsStore();
   const allowedTargetGroups = useMemo(
@@ -986,25 +962,8 @@ function RegistrationContent() {
       return;
     }
 
-    // 1. อัปเดตข้อมูลล่าสุดกลับไปยังฐานข้อมูลทำเนียบบุคลากรกีฬา (หากมีชื่อในระบบทำเนียบอยู่แล้ว)
-    if (priorTraineeRecords.length > 0) {
-      const targetAlumni = priorTraineeRecords[0];
-      const nameParts = cleanName.split(/\s+/);
-      const firstName = nameParts[0] || "";
-      const lastName = nameParts.slice(1).join(" ") || "";
-      updatePersonProfile(targetAlumni.personnelId || targetAlumni.id, {
-        name: fullApplicantName,
-        prefix: prefix === "อื่นๆ" ? "" : prefix,
-        firstName,
-        lastName,
-        idCard: cleanId,
-        phone: cleanPhone,
-        email: email.trim(),
-        affiliationGroup: affiliation,
-        affiliation: subAffiliation.trim() || affiliation,
-        isVerified: true,
-      });
-    }
+    // หมายเหตุ: ไม่เขียนทับฐานข้อมูลทำเนียบศิษย์เก่าตั้งแต่ตอนยื่นใบสมัคร เพื่อป้องกันข้อมูลเพี้ยนจากใบสมัครทดสอบ/ตกเกณฑ์/ชื่อซ้ำ
+    // ระบบจะให้เจ้าหน้าที่ยืนยันอัปเดตสังกัด (ข้อ 3.1), กลุ่มหน่วยงาน, เบอร์โทร และอีเมลเข้า /alumni ตอนกด "อนุมัติ (ตัวจริง)" แทน
 
     // ส่งอีเมลยืนยันการรับสมัครไปยังอีเมลของผู้สมัครอัตโนมัติ (await + keepalive เพื่อป้องกัน browser ตัดการเชื่อมต่อตอนเปลี่ยนหน้า)
     setSubmitStage("กำลังส่งอีเมลยืนยันการรับสมัคร...");

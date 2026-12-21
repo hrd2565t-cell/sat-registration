@@ -1,7 +1,15 @@
 import { NextResponse } from "next/server";
+import { parseAffiliationString } from "@/lib/affiliation-helpers";
 import { getSupabaseAdminClient } from "@/lib/supabase/service";
 import { isAdminRequestAuthorized } from "@/lib/server-auth";
 import type { Database, Json } from "@/lib/supabase/types";
+
+function formatThaiIdForAlumniQuery(cleanId: string): string {
+  return cleanId.replace(
+    /(\d{1})(\d{4})(\d{5})(\d{2})(\d{1})/,
+    "$1-$2-$3-$4-$5"
+  );
+}
 
 export async function POST(request: Request) {
   try {
@@ -24,6 +32,7 @@ export async function POST(request: Request) {
       notes,
       courseId,
       requestedDocKinds,
+      syncAlumniProfile = false,
     } = body as {
       ref: string;
       status: "approved" | "reserve" | "rejected" | "action_required" | "pending";
@@ -33,6 +42,7 @@ export async function POST(request: Request) {
       notes?: Array<{ id: string; at: string; author: string; kind: string; text: string }>;
       courseId?: number;
       requestedDocKinds?: string[];
+      syncAlumniProfile?: boolean;
     };
 
     if (!ref || !status) {
@@ -104,16 +114,27 @@ export async function POST(request: Request) {
       }
     }
 
-    // 3. Dual-Layer Persistence: บันทึกลงใน courses.target_quotas._reviews เสมอ
+    // 3. ดึงข้อมูลใบสมัครที่จำเป็นสำหรับอัปเดต Dual-Layer _reviews และการซิงก์สังกัดเข้าทำเนียบศิษย์เก่า
     let targetCourseId = courseId;
-    if (!targetCourseId) {
+    let appRowForSync: {
+      course_id: number;
+      id_card: string;
+      affiliation: string;
+      phone: string;
+      email: string;
+    } | null = null;
+
+    if (!targetCourseId || (status === "approved" && syncAlumniProfile)) {
       const { data: appRow } = await supabase
         .from("applications")
-        .select("course_id")
+        .select("course_id, id_card, affiliation, phone, email")
         .eq("ref", ref)
         .maybeSingle();
-      if (appRow?.course_id) {
-        targetCourseId = Number(appRow.course_id);
+      if (appRow) {
+        appRowForSync = appRow;
+        if (!targetCourseId && appRow.course_id) {
+          targetCourseId = Number(appRow.course_id);
+        }
       }
     }
 
@@ -195,12 +216,85 @@ export async function POST(request: Request) {
       }
     }
 
+    // 4. อัปเดตสังกัด (ข้อ 3.1), กลุ่มหน่วยงาน, เบอร์โทร และอีเมลเข้าทำเนียบศิษย์เก่าเฉพาะเมื่อแอดมินอนุมัติและยืนยันเท่านั้น
+    // บังคับจับคู่ด้วยเลขบัตรประชาชน 13 หลักตรงกัน 100% เท่านั้น (ไม่จับคู่ด้วยชื่อ และไม่เปลี่ยน status เดิม)
+    let alumniSyncedCount = 0;
+    if (status === "approved" && syncAlumniProfile && appRowForSync) {
+      try {
+        const cleanId = String(appRowForSync.id_card || "").replace(/\D/g, "");
+        if (cleanId.length === 13) {
+          const formattedId = formatThaiIdForAlumniQuery(cleanId);
+          const { data: byIdRows, error: findErr } = await supabase
+            .from("alumni")
+            .select("id, personnel_id")
+            .in("id_card", [cleanId, formattedId]);
+
+          if (!findErr && Array.isArray(byIdRows) && byIdRows.length > 0) {
+            const matchedIdSet = new Set<string>();
+            const personnelIds = new Set<string>();
+
+            for (const row of byIdRows) {
+              if (row.id) matchedIdSet.add(row.id);
+              if (row.personnel_id && row.personnel_id.trim()) {
+                personnelIds.add(row.personnel_id.trim());
+              }
+            }
+
+            if (personnelIds.size > 0) {
+              const { data: byPidRows } = await supabase
+                .from("alumni")
+                .select("id")
+                .in("personnel_id", Array.from(personnelIds));
+              for (const row of byPidRows || []) {
+                if (row.id) matchedIdSet.add(row.id);
+              }
+            }
+
+            const matchedIds = Array.from(matchedIdSet);
+            if (matchedIds.length > 0) {
+              const parsed = parseAffiliationString(appRowForSync.affiliation);
+              const nextGroup = parsed.group;
+              const nextAffiliation = parsed.subAffiliation || parsed.group;
+              const cleanPhone = String(appRowForSync.phone || "").trim();
+              const cleanEmail = String(appRowForSync.email || "").trim();
+
+              const { error: alumniUpErr } = await supabase
+                .from("alumni")
+                .update({
+                  affiliation: nextAffiliation,
+                  sports_type: nextAffiliation,
+                  affiliation_group: nextGroup,
+                  ...(cleanPhone.replace(/\D/g, "").length >= 9
+                    ? { phone: cleanPhone }
+                    : {}),
+                  ...(cleanEmail ? { email: cleanEmail } : {}),
+                  updated_at: nowIso,
+                })
+                .in("id", matchedIds);
+
+              if (!alumniUpErr) {
+                alumniSyncedCount = matchedIds.length;
+              } else {
+                console.warn(
+                  "Server alumni sync on approval warning:",
+                  alumniUpErr.message
+                );
+              }
+            }
+          }
+        }
+      } catch (alumniSyncErr) {
+        console.warn("Server alumni sync on approval error:", alumniSyncErr);
+      }
+    }
+
     return NextResponse.json({
       ok: true,
       ref,
       status,
       directAppUpdateSuccess,
       courseReviewsUpdated,
+      alumniSyncedCount,
       timestamp: nowIso,
       message: `บันทึกสถานะ "${status}" ของผู้สมัคร ${ref} สำเร็จ`,
     });

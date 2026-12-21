@@ -844,7 +844,8 @@ export function reviewApplication(
   reason: string,
   reviewer: string = SEED_REVIEWER,
   customReserveOrder?: number,
-  requestedDocKinds?: ApplicantDocumentKind[]
+  requestedDocKinds?: ApplicantDocumentKind[],
+  options?: { syncAlumniProfile?: boolean }
 ) {
   const now = new Date().toISOString();
   const normalizedRequestedKinds =
@@ -930,6 +931,8 @@ export function reviewApplication(
       reserveOrder: updatedApp?.reserveOrder,
       ai: updatedApp?.ai,
       requestedDocKinds: updatedApp?.requestedDocKinds,
+      syncAlumniProfile:
+        status === "approved" ? Boolean(options?.syncAlumniProfile) : false,
     });
   }
 }

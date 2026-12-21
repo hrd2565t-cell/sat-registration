@@ -505,6 +505,7 @@ export async function syncReviewToSupabase(
     reserveOrder?: number;
     ai?: ApplicantRecord["ai"];
     requestedDocKinds?: ApplicantDocumentKind[];
+    syncAlumniProfile?: boolean;
   }
 ): Promise<boolean> {
   const supabase = getSupabaseClient();
@@ -683,6 +684,8 @@ export async function syncReviewToSupabase(
           notes: extra?.notes,
           courseId: targetCourseId,
           requestedDocKinds: normalizedRequestedDocKinds,
+          syncAlumniProfile:
+            status === "approved" ? Boolean(extra?.syncAlumniProfile) : false,
         }),
       }).catch((apiErr) => {
         console.warn("Server review API call warning:", apiErr);

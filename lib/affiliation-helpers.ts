@@ -260,3 +260,75 @@ export function maskEmailForPublicDisplay(
   return `${local.slice(0, 2)}***@${domain}`;
 }
 
+export interface AlumniSyncDiff {
+  hasAnyChange: boolean;
+  groupChanged: boolean;
+  affiliationChanged: boolean;
+  phoneChanged: boolean;
+  emailChanged: boolean;
+  currentGroup: string;
+  currentAffiliation: string;
+  nextGroup: AffiliationGroupOption;
+  nextAffiliation: string;
+  currentPhone: string;
+  nextPhone: string;
+  currentEmail: string;
+  nextEmail: string;
+}
+
+/**
+ * คำนวณส่วนต่างระหว่างข้อมูลในใบสมัคร (เช่น สมาคมข้อ 3.1, กลุ่มหน่วยงาน, เบอร์โทร, อีเมล)
+ * กับข้อมูลล่าสุดของศิษย์เก่าในทำเนียบ กกท. เพื่อแสดงให้เจ้าหน้าที่ยืนยันก่อนอัปเดตตอนอนุมัติ
+ */
+export function buildAlumniSyncDiffFromApplication(
+  applicant: {
+    affiliation?: string | null;
+    phone?: string | null;
+    email?: string | null;
+  },
+  existingAlumni: {
+    affiliation?: string | null;
+    affiliationGroup?: string | null;
+    phone?: string | null;
+    email?: string | null;
+  }
+): AlumniSyncDiff {
+  const parsed = parseAffiliationString(applicant.affiliation);
+  const nextGroup = parsed.group;
+  const nextAffiliation = parsed.subAffiliation || parsed.group;
+  const currentGroup = String(existingAlumni.affiliationGroup ?? "").trim();
+  const currentAffiliation = String(existingAlumni.affiliation ?? "").trim();
+  const currentPhone = String(existingAlumni.phone ?? "").trim();
+  const nextPhone = String(applicant.phone ?? "").trim();
+  const currentEmail = String(existingAlumni.email ?? "").trim();
+  const nextEmail = String(applicant.email ?? "").trim();
+
+  const groupChanged = Boolean(nextGroup) && nextGroup !== currentGroup;
+  const affiliationChanged =
+    Boolean(nextAffiliation) && nextAffiliation !== currentAffiliation;
+  const nextPhoneDigits = nextPhone.replace(/\D/g, "");
+  const currentPhoneDigits = currentPhone.replace(/\D/g, "");
+  const phoneChanged =
+    nextPhoneDigits.length >= 9 && nextPhoneDigits !== currentPhoneDigits;
+  const emailChanged =
+    Boolean(nextEmail) && nextEmail.toLowerCase() !== currentEmail.toLowerCase();
+
+  return {
+    hasAnyChange:
+      groupChanged || affiliationChanged || phoneChanged || emailChanged,
+    groupChanged,
+    affiliationChanged,
+    phoneChanged,
+    emailChanged,
+    currentGroup,
+    currentAffiliation,
+    nextGroup,
+    nextAffiliation,
+    currentPhone,
+    nextPhone,
+    currentEmail,
+    nextEmail,
+  };
+}
+
+
