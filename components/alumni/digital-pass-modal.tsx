@@ -61,7 +61,11 @@ export function DigitalPassModal({
   useEffect(() => {
     if (!passport) return;
     const cleanId = passport.primary.idCard.replace(/\D/g, "");
-    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const origin =
+      process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "") ||
+      (typeof window !== "undefined" && !window.location.origin.includes("vercel.app")
+        ? window.location.origin
+        : "https://www.sat-registration.com");
     const verifyUrl = `${origin}/verify?idCard=${cleanId}`;
 
     QRCode.toDataURL(verifyUrl, {
