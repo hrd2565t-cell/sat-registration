@@ -250,8 +250,13 @@ export function AnnualCohortPrintModal({
             <div className="border-b-2 border-[#16265E] pb-2.5">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex items-center gap-3.5">
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#16265E] text-white shadow-sm font-black text-xl border-2 border-amber-400">
-                    กกท
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-blue-900/15 bg-white p-1 shadow-xs">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src="/assets/logo-sat-header.png"
+                      alt="ตราสัญลักษณ์ กกท."
+                      className="h-full w-full object-contain"
+                    />
                   </div>
                   <div>
                     <h1 className="text-base sm:text-lg font-black tracking-tight text-[#16265E]">

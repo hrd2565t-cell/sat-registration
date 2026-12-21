@@ -280,8 +280,13 @@ export function CourseTimelinePrintModal({
             <div className="border-b-2 border-[#16265E] pb-2">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#16265E] text-white shadow-sm font-black text-lg border-2 border-amber-400">
-                    กกท
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-blue-900/15 bg-white p-1 shadow-xs">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src="/assets/logo-sat-header.png"
+                      alt="ตราสัญลักษณ์ กกท."
+                      className="h-full w-full object-contain"
+                    />
                   </div>
                   <div>
                     <h1 className="text-base sm:text-lg font-black tracking-tight text-[#16265E]">

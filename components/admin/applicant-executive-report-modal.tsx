@@ -8,6 +8,11 @@ import {
   updateApplicantRankings,
 } from "@/lib/applications-store";
 import type { Course } from "@/lib/courses";
+import { useAlumniStore } from "@/lib/alumni-store";
+import {
+  buildAlumniLookupIndex,
+  classifyApplicantAgainstAlumni,
+} from "@/lib/alumni-dedup";
 import { auditApplicantDocuments } from "@/lib/document-checklist";
 import { getDocumentFromStorage } from "@/lib/document-storage";
 import { resolveSupabaseDocumentUrl } from "@/lib/supabase/sync";
@@ -205,6 +210,8 @@ export function ApplicantExecutiveReportModal({
 
   // Map เก็บตัวเลขลำดับที่แก้ไขชั่วคราวก่อนบันทึกลง Store
   const [orderOverrides, setOrderOverrides] = useState<Record<string, number>>({});
+  const { trainees } = useAlumniStore();
+  const alumniIndex = useMemo(() => buildAlumniLookupIndex(trainees), [trainees]);
 
   const orderMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -259,6 +266,8 @@ export function ApplicantExecutiveReportModal({
   const executiveStats = useMemo(() => {
     let docsReady = 0;
     let docsPending = 0;
+    let newTraineesCount = 0;
+    let returningTraineesCount = 0;
     const groupCounts = {
       sat: 0,
       nsdf: 0,
@@ -278,6 +287,13 @@ export function ApplicantExecutiveReportModal({
 
       const grp = classifyTargetGroup(app.affiliation);
       groupCounts[grp.key]++;
+
+      const cohort = classifyApplicantAgainstAlumni(app, alumniIndex);
+      if (cohort.status === "new") {
+        newTraineesCount++;
+      } else {
+        returningTraineesCount++;
+      }
     }
 
     // คำนวณจำนวนตัวจริง vs สำรอง ตามลำดับที่ระบุ
@@ -301,10 +317,12 @@ export function ApplicantExecutiveReportModal({
       groupCounts,
       docsReady,
       docsPending,
+      newTraineesCount,
+      returningTraineesCount,
       candidateApproved,
       candidateReserve,
     };
-  }, [capacity, courses, orderMap, sortedApplicants]);
+  }, [alumniIndex, capacity, courses, orderMap, sortedApplicants]);
 
   if (!isOpen) return null;
 
@@ -517,6 +535,7 @@ export function ApplicantExecutiveReportModal({
                     alt="ตราสัญลักษณ์ กกท."
                     width={56}
                     height={56}
+                    unoptimized
                     className="h-full w-full object-contain"
                   />
                 </div>
@@ -586,6 +605,14 @@ export function ApplicantExecutiveReportModal({
                     <span className="text-emerald-700 font-medium">(อยู่ในเกณฑ์ความจุ)</span>
                   )}
                 </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-gray-200/80 pt-1.5 text-[9.5px] font-bold">
+                  <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-emerald-800">
+                    🌱 หน้าใหม่ {executiveStats.newTraineesCount} คน
+                  </span>
+                  <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-indigo-800">
+                    🔄 ศิษย์เก่า {executiveStats.returningTraineesCount} คน
+                  </span>
+                </div>
               </div>
 
               {/* Card 2: 5 Target Groups Breakdown */}
@@ -714,9 +741,42 @@ export function ApplicantExecutiveReportModal({
                           <ApplicantPhotoCell documents={app.documents} name={app.name} />
                         </td>
 
-                        {/* 3. ชื่อ-นามสกุล และ เลขบัตร ปชช. */}
+                        {/* 3. ชื่อ-นามสกุล, สถานะหน้าใหม่/ศิษย์เก่า และ เลขบัตร ปชช. */}
                         <td className="border-r border-gray-300 px-2 py-1.5 leading-tight align-middle">
-                          <p className="font-bold text-gray-900 text-[11px]">{app.name}</p>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <p className="font-bold text-gray-900 text-[11px]">{app.name}</p>
+                            {(() => {
+                              const cohortMatch = classifyApplicantAgainstAlumni(
+                                app,
+                                alumniIndex
+                              );
+                              if (cohortMatch.status === "returning") {
+                                return (
+                                  <span
+                                    title={`พบประวัติศิษย์เก่าจากเลขบัตร 13 หลัก (${cohortMatch.courses.join(", ")})`}
+                                    className="inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 text-[8.5px] font-bold text-indigo-800"
+                                  >
+                                    🔄 ศิษย์เก่า ({cohortMatch.courseCount} หลักสูตร · ปีแรก {cohortMatch.firstYearBE})
+                                  </span>
+                                );
+                              }
+                              if (cohortMatch.status === "returning_by_name") {
+                                return (
+                                  <span
+                                    title={`พบชื่อตรงกับศิษย์เก่า (ยังไม่เชื่อมเลขบัตร · ปีแรก พ.ศ. ${cohortMatch.firstYearBE})`}
+                                    className="inline-flex items-center rounded bg-amber-50 border border-amber-200 px-1.5 py-0.2 text-[8.5px] font-bold text-amber-800"
+                                  >
+                                    🔄 ศิษย์เก่า (ชื่อตรง · {cohortMatch.courseCount})
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex items-center rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 text-[8.5px] font-bold text-emerald-800">
+                                  🌱 บุคลากรหน้าใหม่
+                                </span>
+                              );
+                            })()}
+                          </div>
                           <p className="mt-0.5 font-mono text-[9px] text-gray-500">
                             {formattedIdCard}
                           </p>

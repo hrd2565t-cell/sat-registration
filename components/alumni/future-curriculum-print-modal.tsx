@@ -178,8 +178,13 @@ export function FutureCurriculumPrintModal({
             {/* Header / Official Emblem */}
             <div className="flex items-start justify-between border-b-2 border-[#16265E] pb-4 mb-4">
               <div className="flex items-center gap-3.5">
-                <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-[#16265E] text-white font-extrabold text-2xl shadow-sm">
-                  กกท
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-blue-900/15 bg-white p-1 shadow-xs">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/assets/logo-sat-header.png"
+                    alt="ตราสัญลักษณ์ กกท."
+                    className="h-full w-full object-contain"
+                  />
                 </div>
                 <div>
                   <h1 className="text-lg font-black text-[#16265E] tracking-tight">
