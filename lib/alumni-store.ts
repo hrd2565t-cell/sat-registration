@@ -3,6 +3,11 @@
 import { useSyncExternalStore } from "react";
 import rawRealTrainees from "@/data/alumni.json";
 import {
+  buildDutyActivePersonSet,
+  isTraineeDutyActive,
+  type DutyActiveMode,
+} from "./active-rate";
+import {
   getCoreNameKey,
   evaluateNameMatch,
   standardizeAllTrainees,
@@ -1468,7 +1473,14 @@ export interface EvaluationStats {
   byAffiliation: { name: string; count: number; activeCount: number }[];
   byAffiliationGroup: { name: string; count: number; activeCount: number; percent: number }[];
   byCourseCategory: { name: string; count: number; activeCount: number; percent: number }[];
-  byCourse: { name: string; count: number; activeRate: number; category?: string }[];
+  byCourse: {
+    name: string;
+    count: number;
+    activeCount: number;
+    dutiesCount: number;
+    activeRate: number;
+    category?: string;
+  }[];
   dimensionBreakdown: { key: string; label: string; icon: string; count: number; percent: number }[];
   averageImpactRating: number | null;
   totalRatingsCount: number;
@@ -1477,14 +1489,33 @@ export interface EvaluationStats {
 
 export function computeEvaluationStatsForYear(
   trainees: HistoricalTrainee[],
-  yearFilter: number | "all"
+  yearFilter: number | "all",
+  mode: DutyActiveMode = "submitted"
 ): EvaluationStats {
-  if (yearFilter === "all") return computeEvaluationStats(trainees);
+  if (yearFilter === "all") {
+    return computeEvaluationStats(trainees, {
+      mode,
+      allTraineesForPersonLookup: trainees,
+    });
+  }
   const filtered = trainees.filter((t) => t.yearBE === Number(yearFilter));
-  return computeEvaluationStats(filtered);
+  return computeEvaluationStats(filtered, {
+    mode,
+    allTraineesForPersonLookup: trainees,
+  });
 }
 
-export function computeEvaluationStats(trainees: HistoricalTrainee[]): EvaluationStats {
+export function computeEvaluationStats(
+  trainees: HistoricalTrainee[],
+  options?: {
+    mode?: DutyActiveMode;
+    allTraineesForPersonLookup?: HistoricalTrainee[];
+  }
+): EvaluationStats {
+  const mode: DutyActiveMode = options?.mode ?? "submitted";
+  const lookupPool = options?.allTraineesForPersonLookup ?? trainees;
+  const activePersonSet = buildDutyActivePersonSet(lookupPool, mode);
+
   const uniquePersonnelSet = new Set(
     trainees.map((t) => t.personnelId || (t.idCard && t.idCard.replace(/\D/g, "").length === 13 ? t.idCard : normalizeThaiName(t.name)))
   );
@@ -1502,7 +1533,10 @@ export function computeEvaluationStats(trainees: HistoricalTrainee[]): Evaluatio
   const affilMap: Record<string, { count: number; activeCount: number }> = {};
   const affilGroupMap: Record<string, { count: number; activeCount: number }> = {};
   const courseCatMap: Record<string, { count: number; activeCount: number }> = {};
-  const courseMap: Record<string, { count: number; activeCount: number; category?: string }> = {};
+  const courseMap: Record<
+    string,
+    { count: number; activeCount: number; dutiesCount: number; category?: string }
+  > = {};
 
   const dimensionCounts: Record<string, number> = {};
   for (const dim of KNOWLEDGE_DIMENSIONS) {
@@ -1513,16 +1547,18 @@ export function computeEvaluationStats(trainees: HistoricalTrainee[]): Evaluatio
   const qualitativeHighlights: QualitativeHighlight[] = [];
 
   for (const t of trainees) {
-    // Status counts
-    if (t.status === "active") activeCount += 1;
+    // Active Rate measured strictly from real duty reports (Kirkpatrick L3)
+    const isDutyActive = isTraineeDutyActive(t, activePersonSet, mode);
+    if (isDutyActive) activeCount += 1;
     else if (t.status === "pending_verification") pendingCount += 1;
     else inactiveCount += 1;
 
-    totalDutiesReported += t.duties.length;
+    const rowDuties = Array.isArray(t.duties) ? t.duties : [];
+    totalDutiesReported += rowDuties.length;
 
     // By Year
     traineesByYear[t.yearBE] = (traineesByYear[t.yearBE] || 0) + 1;
-    dutiesByYear[t.yearBE] = (dutiesByYear[t.yearBE] || 0) + t.duties.length;
+    dutiesByYear[t.yearBE] = (dutiesByYear[t.yearBE] || 0) + rowDuties.length;
 
     // By Affiliation Group
     const groupName = t.affiliationGroup || "หน่วยงานภายนอก";
@@ -1530,7 +1566,7 @@ export function computeEvaluationStats(trainees: HistoricalTrainee[]): Evaluatio
       affilGroupMap[groupName] = { count: 0, activeCount: 0 };
     }
     affilGroupMap[groupName].count += 1;
-    if (t.status === "active") affilGroupMap[groupName].activeCount += 1;
+    if (isDutyActive) affilGroupMap[groupName].activeCount += 1;
 
     // By Specific Affiliation
     if (t.affiliation) {
@@ -1538,7 +1574,7 @@ export function computeEvaluationStats(trainees: HistoricalTrainee[]): Evaluatio
         affilMap[t.affiliation] = { count: 0, activeCount: 0 };
       }
       affilMap[t.affiliation].count += 1;
-      if (t.status === "active") affilMap[t.affiliation].activeCount += 1;
+      if (isDutyActive) affilMap[t.affiliation].activeCount += 1;
     }
 
     // By Sports / Association
@@ -1547,7 +1583,7 @@ export function computeEvaluationStats(trainees: HistoricalTrainee[]): Evaluatio
       sportsMap[sType] = { count: 0, activeCount: 0 };
     }
     sportsMap[sType].count += 1;
-    if (t.status === "active") sportsMap[sType].activeCount += 1;
+    if (isDutyActive) sportsMap[sType].activeCount += 1;
 
     // By Course Category
     const catName = t.courseCategory || "อื่นๆ";
@@ -1555,14 +1591,20 @@ export function computeEvaluationStats(trainees: HistoricalTrainee[]): Evaluatio
       courseCatMap[catName] = { count: 0, activeCount: 0 };
     }
     courseCatMap[catName].count += 1;
-    if (t.status === "active") courseCatMap[catName].activeCount += 1;
+    if (isDutyActive) courseCatMap[catName].activeCount += 1;
 
     // By Course
     if (!courseMap[t.courseTitle]) {
-      courseMap[t.courseTitle] = { count: 0, activeCount: 0, category: t.courseCategory };
+      courseMap[t.courseTitle] = {
+        count: 0,
+        activeCount: 0,
+        dutiesCount: 0,
+        category: t.courseCategory,
+      };
     }
     courseMap[t.courseTitle].count += 1;
-    if (t.status === "active") courseMap[t.courseTitle].activeCount += 1;
+    courseMap[t.courseTitle].dutiesCount += rowDuties.length;
+    if (isDutyActive) courseMap[t.courseTitle].activeCount += 1;
 
     // Aggregate Kirkpatrick Knowledge Transfer Metrics from duties
     for (const d of t.duties) {
@@ -1641,6 +1683,8 @@ export function computeEvaluationStats(trainees: HistoricalTrainee[]): Evaluatio
     .map(([name, val]) => ({
       name,
       count: val.count,
+      activeCount: val.activeCount,
+      dutiesCount: val.dutiesCount,
       category: val.category,
       activeRate: val.count > 0 ? Math.round((val.activeCount / val.count) * 100) : 0,
     }))

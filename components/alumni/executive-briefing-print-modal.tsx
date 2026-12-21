@@ -13,6 +13,10 @@ import {
   type NationalCoverageResult,
   type ProvincialCoverageResult,
 } from "@/lib/association-coverage";
+import {
+  buildDutyActivePersonSet,
+  isTraineeDutyActive,
+} from "@/lib/active-rate";
 import { countTransferredPersonnel } from "@/lib/affiliation-history";
 import { useAffiliationHistoryStore } from "@/lib/affiliation-history-store";
 import type {
@@ -126,13 +130,15 @@ export function ExecutiveBriefingPrintModal({
     return uniquePersons.size;
   }, [scopedTrainees]);
 
-  const activeRatePercent =
-    scopedStats?.activeRatePercent ??
-    (scopedTrainees.length > 0
-      ? Math.round(
-          (scopedTrainees.filter((t) => t.status === "active").length / scopedTrainees.length) * 100
-        )
-      : 0);
+  const activeRatePercent = useMemo(() => {
+    if (scopedStats) return scopedStats.activeRatePercent;
+    if (scopedTrainees.length === 0) return 0;
+    const activeSet = buildDutyActivePersonSet(trainees, "submitted");
+    const activeRows = scopedTrainees.filter((t) =>
+      isTraineeDutyActive(t, activeSet, "submitted")
+    ).length;
+    return Math.round((activeRows / scopedTrainees.length) * 100);
+  }, [scopedStats, scopedTrainees, trainees]);
 
   const handlePrint = () => {
     window.print();
@@ -634,8 +640,16 @@ export function ExecutiveBriefingPrintModal({
                 <div className="rounded-xl border border-gray-200 p-2.5 bg-gray-50/60">
                   <div className="flex items-center justify-between font-bold text-[#16265E]">
                     <span>Level 3: Behavior (การปฏิบัติหน้าที่จริง)</span>
-                    <span className="text-emerald-700 font-black">
-                      Active {activeRatePercent}%
+                    <span
+                      className={
+                        totalDuties === 0 && activeRatePercent === 0
+                          ? "text-slate-500 font-semibold"
+                          : "text-emerald-700 font-black"
+                      }
+                    >
+                      {totalDuties === 0 && activeRatePercent === 0
+                        ? "รอเก็บข้อมูล L3 (0%)"
+                        : `Active ${activeRatePercent}%`}
                     </span>
                   </div>
                   <p className="mt-1 text-[11px] text-gray-600 leading-relaxed">

@@ -15,6 +15,10 @@ import {
   getAvailableAlumniYears,
   KNOWLEDGE_DIMENSIONS,
 } from "@/lib/alumni-store";
+import {
+  buildYearlyActiveComparison,
+  type DutyActiveMode,
+} from "@/lib/active-rate";
 import { loginAdmin } from "@/lib/admin-auth";
 import { AFFILIATION_GROUP_OPTIONS } from "@/lib/affiliation-helpers";
 import * as XLSX from "xlsx";
@@ -109,6 +113,34 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
   const [isMatrixPrintModalOpen, setIsMatrixPrintModalOpen] = useState<boolean>(false);
   const [isAnnualCohortPrintModalOpen, setIsAnnualCohortPrintModalOpen] = useState<boolean>(false);
   const [isExecutiveBriefingOpen, setIsExecutiveBriefingOpen] = useState<boolean>(false);
+
+  // Duty-based Active Rate Efficiency Filter States
+  const [efficiencyView, setEfficiencyView] = useState<"course" | "year">("course");
+  const [efficiencyYear, setEfficiencyYear] = useState<string>("all");
+  const [activeDutyMode, setActiveDutyMode] = useState<DutyActiveMode>("submitted");
+
+  const efficiencyYears = useMemo(
+    () =>
+      Array.from(new Set(trainees.map((t) => t.yearBE)))
+        .filter((y) => Number.isFinite(y))
+        .sort((a, b) => b - a),
+    [trainees]
+  );
+
+  const efficiencyStats = useMemo(
+    () =>
+      computeEvaluationStatsForYear(
+        trainees,
+        efficiencyYear === "all" ? "all" : Number(efficiencyYear),
+        activeDutyMode
+      ),
+    [trainees, efficiencyYear, activeDutyMode]
+  );
+
+  const yearlyActiveRows = useMemo(
+    () => buildYearlyActiveComparison(trainees, activeDutyMode),
+    [trainees, activeDutyMode]
+  );
 
   // Dynamic categories from actual trainee data
   const allCategories = useMemo(() => {
@@ -583,12 +615,14 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
       "อัตรา Active (%)": `${c.count > 0 ? Math.round((c.activeCount / c.count) * 100) : 0}%`,
     }));
 
-    // 5. By Course sheet (17 courses)
+    // 5. By Course sheet (authentic courses)
     const courseSheetData = stats.byCourse.map((c, idx) => ({
       ลำดับ: idx + 1,
       ชื่อหลักสูตร: c.name,
       ประเภทหลักสูตร: c.category || "-",
       จำนวนผู้ผ่านการอบรม: c.count,
+      "มีรายงานปฏิบัติหน้าที่จริง (Active)": c.activeCount,
+      "จำนวนครั้งที่ปฏิบัติหน้าที่": c.dutiesCount,
       "อัตราการนำไปใช้จริง (Active %)": `${c.activeRate}%`,
     }));
 
@@ -793,7 +827,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
             <span className="text-xs font-semibold text-emerald-600">Active</span>
           </div>
           <p className="mt-1 text-xs text-gray-500">
-            บุคลากรที่ปฏิบัติหน้าที่ต่อเนื่อง: {stats.activeCount.toLocaleString()} รายการ
+            รายงานการปฏิบัติหน้าที่จริง (L3): {stats.activeCount.toLocaleString()} รายการ
           </p>
         </div>
 
@@ -2326,65 +2360,336 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
         </div>
       </div>
 
-      {/* Courses Efficiency Table (17 authentic courses) */}
-      <div className="rounded-2xl border border-gray-200 bg-white p-5 sm:p-6 shadow-xs">
-        <h3 className="text-base font-bold text-[#16265E]">
-          📋 ประสิทธิภาพและการนำไปใช้จริงจำแนกตาม 17 หลักสูตรอบรม
-        </h3>
-        <p className="text-xs text-gray-500 mt-0.5">
-          เปรียบเทียบอัตราส่วนบุคลากรที่สำเร็จการอบรมและยังคงปฏิบัติงานจริงในแต่ละหลักสูตร
-        </p>
+      {/* Courses Efficiency Table & Yearly Active Rate Comparison */}
+      <div className="rounded-2xl border border-gray-200 bg-white p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-[#16265E]">
+              {efficiencyView === "course"
+                ? `📋 ประสิทธิภาพและการนำไปใช้จริงจำแนกตาม ${efficiencyStats.byCourse.length} หลักสูตรอบรม${
+                    efficiencyYear !== "all" ? ` (พ.ศ. ${efficiencyYear})` : ""
+                  }`
+                : "📅 เปรียบเทียบอัตราการนำไปใช้จริง (Active Rate) รายปี พ.ศ."}
+            </h3>
+            <p className="text-xs text-gray-500 mt-0.5">
+              วัดจากบุคลากรที่มีการบันทึก &ldquo;รายงานการปฏิบัติหน้าที่จริง (Kirkpatrick L3)&rdquo; เพื่อสะท้อนผลสัมฤทธิ์ที่ตรวจสอบได้
+            </p>
+          </div>
 
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[#16265E] text-white">
-              <tr>
-                <th className="py-2.5 px-3">#</th>
-                <th className="py-2.5 px-3">ชื่อหลักสูตร</th>
-                <th className="py-2.5 px-3">ประเภทหลักสูตร</th>
-                <th className="py-2.5 px-3 text-center">ยอดผู้สำเร็จการอบรม (รายการ)</th>
-                <th className="py-2.5 px-3 text-center">ปฏิบัติหน้าที่ต่อเนื่อง (Active)</th>
-                <th className="py-2.5 px-3 text-center">อัตราการนำไปใช้จริง (Active Rate)</th>
-                <th className="py-2.5 px-3">ผลการประเมินโครงการ</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {stats.byCourse.map((c, idx) => (
-                <tr key={c.name} className="hover:bg-blue-50/40 transition-colors">
-                  <td className="py-2.5 px-3 text-gray-400 font-mono">{idx + 1}</td>
-                  <td className="py-2.5 px-3 font-semibold text-gray-900">{c.name}</td>
-                  <td className="py-2.5 px-3 text-gray-600">{c.category || "-"}</td>
-                  <td className="py-2.5 px-3 text-center font-bold text-[#16265E]">{c.count}</td>
-                  <td className="py-2.5 px-3 text-center font-bold text-emerald-700">
-                    {Math.round((c.count * c.activeRate) / 100)}
-                  </td>
-                  <td className="py-2.5 px-3 text-center">
-                    <span
-                      className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-bold ${
-                        c.activeRate >= 80
-                          ? "bg-emerald-100 text-emerald-800"
-                          : c.activeRate >= 60
-                          ? "bg-blue-100 text-blue-800"
-                          : "bg-amber-100 text-amber-800"
+          <div className="flex flex-wrap items-center gap-2">
+            {/* View Mode Toggle */}
+            <div className="inline-flex rounded-xl border border-gray-200 bg-gray-50 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setEfficiencyView("course")}
+                className={`rounded-lg px-3 py-1.5 font-bold transition-colors cursor-pointer ${
+                  efficiencyView === "course"
+                    ? "bg-[#16265E] text-white shadow-xs"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                📋 จำแนกตามหลักสูตร
+              </button>
+              <button
+                type="button"
+                onClick={() => setEfficiencyView("year")}
+                className={`rounded-lg px-3 py-1.5 font-bold transition-colors cursor-pointer ${
+                  efficiencyView === "year"
+                    ? "bg-[#16265E] text-white shadow-xs"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                📅 เปรียบเทียบรายปี (พ.ศ.)
+              </button>
+            </div>
+
+            {/* Year Filter (Course View) */}
+            {efficiencyView === "course" && (
+              <select
+                aria-label="กรองตามปี พ.ศ."
+                value={efficiencyYear}
+                onChange={(e) => setEfficiencyYear(e.target.value)}
+                className="rounded-xl border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-800 focus:border-[#16265E] focus:outline-hidden cursor-pointer"
+              >
+                <option value="all">
+                  รวมทุกปี ({efficiencyYears.length} ปี)
+                </option>
+                {efficiencyYears.map((y) => (
+                  <option key={y} value={String(y)}>
+                    พ.ศ. {y}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Submitted vs Verified Toggle */}
+            <div className="inline-flex rounded-xl border border-emerald-200 bg-emerald-50/50 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setActiveDutyMode("submitted")}
+                className={`rounded-lg px-2.5 py-1.5 font-bold transition-colors cursor-pointer ${
+                  activeDutyMode === "submitted"
+                    ? "bg-emerald-700 text-white shadow-xs"
+                    : "text-emerald-900 hover:bg-emerald-100/70"
+                }`}
+              >
+                ทุกการรายงาน
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveDutyMode("verified")}
+                className={`rounded-lg px-2.5 py-1.5 font-bold transition-colors cursor-pointer ${
+                  activeDutyMode === "verified"
+                    ? "bg-emerald-700 text-white shadow-xs"
+                    : "text-emerald-900 hover:bg-emerald-100/70"
+                }`}
+              >
+                เฉพาะที่รับรองแล้ว
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Summary Strip */}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-xl border border-blue-100 bg-blue-50/40 px-4 py-2.5 text-xs text-gray-700">
+          <span>
+            ยอดสำเร็จการอบรม:{" "}
+            <strong className="text-[#16265E] font-mono">
+              {efficiencyStats.totalTrainees.toLocaleString()}
+            </strong>{" "}
+            รายการ
+          </span>
+          <span>
+            มีรายงานปฏิบัติหน้าที่จริง:{" "}
+            <strong className="text-emerald-700 font-mono">
+              {efficiencyStats.activeCount.toLocaleString()}
+            </strong>{" "}
+            รายการ (
+            <strong className="text-emerald-700 font-mono">
+              {efficiencyStats.activeRatePercent}%
+            </strong>
+            )
+          </span>
+          <span>
+            บันทึกการปฏิบัติหน้าที่รวม:{" "}
+            <strong className="text-amber-800 font-mono">
+              {efficiencyStats.totalDutiesReported.toLocaleString()}
+            </strong>{" "}
+            ครั้ง
+          </span>
+          <span className="text-[11px] text-gray-500">
+            • เกณฑ์นับ:{" "}
+            {activeDutyMode === "verified"
+              ? "เฉพาะรายงานที่เจ้าหน้าที่ กกท. รับรองแล้ว"
+              : "นับทุกรายงานการปฏิบัติหน้าที่ที่ส่งเข้ามา (เชื่อมระดับบุคคลข้ามหลักสูตร)"}
+          </span>
+        </div>
+
+        {efficiencyView === "course" ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#16265E] text-white">
+                <tr>
+                  <th className="py-2.5 px-3">#</th>
+                  <th className="py-2.5 px-3">ชื่อหลักสูตร</th>
+                  <th className="py-2.5 px-3">ประเภทหลักสูตร</th>
+                  <th className="py-2.5 px-3 text-center">ยอดผู้สำเร็จการอบรม (รายการ)</th>
+                  <th className="py-2.5 px-3 text-center">รายงานปฏิบัติหน้าที่จริง (Active)</th>
+                  <th className="py-2.5 px-3 text-center">อัตราการนำไปใช้จริง (Active Rate)</th>
+                  <th className="py-2.5 px-3">ผลการประเมินโครงการ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {efficiencyStats.byCourse.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="py-8 text-center text-xs text-gray-500"
+                    >
+                      ไม่พบข้อมูลหลักสูตรในปีที่เลือก
+                    </td>
+                  </tr>
+                ) : (
+                  efficiencyStats.byCourse.map((c, idx) => (
+                    <tr key={c.name} className="hover:bg-blue-50/40 transition-colors">
+                      <td className="py-2.5 px-3 text-gray-400 font-mono">{idx + 1}</td>
+                      <td className="py-2.5 px-3 font-semibold text-gray-900">{c.name}</td>
+                      <td className="py-2.5 px-3 text-gray-600">{c.category || "-"}</td>
+                      <td className="py-2.5 px-3 text-center font-bold text-[#16265E] font-mono">
+                        {c.count.toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-bold text-emerald-700 font-mono">
+                        {c.activeCount.toLocaleString()}
+                        {c.dutiesCount > 0 && (
+                          <span className="ml-1 text-[10px] font-normal text-gray-400">
+                            ({c.dutiesCount} ครั้ง)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-bold font-mono ${
+                            c.activeCount === 0
+                              ? "bg-slate-100 text-slate-600"
+                              : c.activeRate >= 80
+                              ? "bg-emerald-100 text-emerald-800"
+                              : c.activeRate >= 60
+                              ? "bg-blue-100 text-blue-800"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {c.activeRate}%
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {c.activeCount === 0 ? (
+                          <span className="text-slate-500 font-medium">
+                            ⏳ รอเก็บข้อมูลติดตามผล (L3)
+                          </span>
+                        ) : c.activeRate >= 80 ? (
+                          <span className="text-emerald-700 font-medium">
+                            🌟 บรรลุเป้าหมายตามเกณฑ์ดีเลิศ
+                          </span>
+                        ) : c.activeRate >= 60 ? (
+                          <span className="text-blue-700 font-medium">
+                            ✓ ผ่านเกณฑ์มาตรฐาน กกท.
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 font-medium">
+                            ⚠️ ควรติดตามสนับสนุนเพิ่มเติม
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#16265E] text-white">
+                <tr>
+                  <th className="py-2.5 px-3">ปีงบประมาณ (พ.ศ.)</th>
+                  <th className="py-2.5 px-3 text-center">ยอดสำเร็จการอบรม</th>
+                  <th className="py-2.5 px-3 text-center">บุคลากรเดี่ยว (คน)</th>
+                  <th className="py-2.5 px-3 text-center">มีรายงานปฏิบัติหน้าที่จริง</th>
+                  <th className="py-2.5 px-3 text-center">จำนวนครั้งที่ปฏิบัติหน้าที่</th>
+                  <th className="py-2.5 px-3 text-center">Active Rate (%)</th>
+                  <th className="py-2.5 px-3">สัดส่วนเปรียบเทียบ</th>
+                  <th className="py-2.5 px-3 text-right">เจาะลึก</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {yearlyActiveRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={8}
+                      className="py-8 text-center text-xs text-gray-500"
+                    >
+                      ยังไม่มีข้อมูลรายปี
+                    </td>
+                  </tr>
+                ) : (
+                  yearlyActiveRows.map((row) => (
+                    <tr
+                      key={row.yearBE}
+                      className={`transition-colors ${
+                        row.isTopActiveYear
+                          ? "bg-emerald-50/60 hover:bg-emerald-50"
+                          : "hover:bg-blue-50/40"
                       }`}
                     >
-                      {c.activeRate}%
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    {c.activeRate >= 80 ? (
-                      <span className="text-emerald-700 font-medium">🌟 บรรลุเป้าหมายตามเกณฑ์ดีเลิศ</span>
-                    ) : c.activeRate >= 60 ? (
-                      <span className="text-blue-700 font-medium">✓ ผ่านเกณฑ์มาตรฐาน กกท.</span>
-                    ) : (
-                      <span className="text-amber-700 font-medium">⚠️ ควรติดตามสนับสนุนเพิ่มเติม</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      <td className="py-2.5 px-3 font-bold text-[#16265E] font-mono">
+                        <span>พ.ศ. {row.yearBE}</span>
+                        {row.isTopActiveYear && (
+                          <span className="ml-2 inline-flex items-center rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-900 font-sans">
+                            🏆 สูงสุด
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-bold text-[#16265E] font-mono">
+                        {row.totalRecords.toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-3 text-center text-gray-700 font-mono">
+                        {row.uniquePersons.toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-bold text-emerald-700 font-mono">
+                        {row.activeRecords.toLocaleString()}
+                        {row.activePersons > 0 && (
+                          <span className="ml-1 text-[10px] font-normal text-gray-500">
+                            ({row.activePersons} คน)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-center text-amber-800 font-mono">
+                        {row.dutiesCount.toLocaleString()}
+                        {activeDutyMode === "verified" && row.dutiesCount > 0 && (
+                          <span className="ml-1 text-[10px] text-gray-400">
+                            (รับรอง {row.verifiedDutiesCount})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-bold font-mono ${
+                            row.activeRecords === 0
+                              ? "bg-slate-100 text-slate-600"
+                              : row.activeRatePercent >= 80
+                              ? "bg-emerald-100 text-emerald-800"
+                              : row.activeRatePercent >= 60
+                              ? "bg-blue-100 text-blue-800"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {row.activeRatePercent}%
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 min-w-[140px]">
+                        <div className="flex items-center gap-2">
+                          <div className="h-2 flex-1 overflow-hidden rounded-full bg-gray-100">
+                            <div
+                              className={`h-full rounded-full ${
+                                row.activeRecords === 0
+                                  ? "bg-slate-300"
+                                  : row.activeRatePercent >= 80
+                                  ? "bg-emerald-600"
+                                  : row.activeRatePercent >= 60
+                                  ? "bg-blue-600"
+                                  : "bg-amber-500"
+                              }`}
+                              style={{
+                                width: `${Math.min(100, Math.max(0, row.activeRatePercent))}%`,
+                              }}
+                            />
+                          </div>
+                          {row.activeRecords === 0 && (
+                            <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                              รอเก็บ L3
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEfficiencyYear(String(row.yearBE));
+                            setEfficiencyView("course");
+                          }}
+                          className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#16265E] hover:bg-blue-50 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          ดูหลักสูตรปีนี้ →
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* ========================================================================= */}

@@ -1,4 +1,8 @@
 import type { HistoricalTrainee } from "./alumni-store";
+import {
+  buildDutyActivePersonSet,
+  isTraineeDutyActive,
+} from "./active-rate";
 import type { NationalAssociationMasterItem } from "./associations-store";
 import type { Course } from "./courses";
 import { getCoreNameKey } from "./smart-name-engine";
@@ -373,6 +377,7 @@ export function computeAnnualOutcomesMatrix(
   }
 
   const years = Array.from(traineesByYear.keys()).sort((a, b) => b - a);
+  const dutyActivePersonSet = buildDutyActivePersonSet(trainees, "submitted");
   const rows: AnnualOutcomeMatrixRow[] = [];
 
   for (const yearBE of years) {
@@ -401,7 +406,8 @@ export function computeAnnualOutcomesMatrix(
         returningPersonKeys.add(pKey);
       }
 
-      if (t.status === "active") activeCount += 1;
+      const isDutyActive = isTraineeDutyActive(t, dutyActivePersonSet, "submitted");
+      if (isDutyActive) activeCount += 1;
 
       const cat = t.courseCategory || "อื่นๆ";
       byCategory[cat] = (byCategory[cat] || 0) + 1;
@@ -410,12 +416,12 @@ export function computeAnnualOutcomesMatrix(
       const prevCourse = courseMap.get(cTitle);
       if (prevCourse) {
         prevCourse.count += 1;
-        if (t.status === "active") prevCourse.activeCount += 1;
+        if (isDutyActive) prevCourse.activeCount += 1;
       } else {
         courseMap.set(cTitle, {
           category: cat,
           count: 1,
-          activeCount: t.status === "active" ? 1 : 0,
+          activeCount: isDutyActive ? 1 : 0,
         });
       }
 
