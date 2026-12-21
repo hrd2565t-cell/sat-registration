@@ -234,7 +234,7 @@ export async function POST(request: Request) {
       const maxNum = (refsData || []).reduce((max, r) => {
         const num = Number(String(r.ref || "").replace(/\D/g, ""));
         return Number.isFinite(num) && num > max ? num : max;
-      }, 4);
+      }, 0);
 
       const candidateRef = `SAT-${String(maxNum + 1).padStart(5, "0")}`;
       const candidateReceiptNo = `${candidateRef}-${fySuffix}`;

@@ -548,12 +548,6 @@ export function getApplicationByRef(ref: string | null | undefined): ApplicantRe
   );
   if (inMemory) return inMemory;
 
-  // รองรับกรณีรหัสเดิม SAT-00001 ที่ถูกย้ายไปเป็น SAT-00004 (คุณศาสตรา เอื้อเฟื้อ)
-  if (cleanRef === "SAT-00001" || cleanRef === "SAT-00001-70") {
-    const migrated = state.applications.find((item) => item.ref === "SAT-00004");
-    if (migrated) return migrated;
-  }
-
   if (typeof window !== "undefined") {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -646,8 +640,8 @@ export function createApplication(
   const numericRefs = state.applications
     .map((item) => Number(item.ref.replace(/\D/g, "")))
     .filter((value) => Number.isFinite(value));
-  // เริ่มต้นรหัสอย่างน้อยที่ 5 (SAT-00005) เพื่อไม่ให้ชนกับรหัส 00001-00004 ในฐานข้อมูล Supabase
-  const nextRef = Math.max(4, ...numericRefs) + 1;
+  // เริ่มต้นรหัสที่ 1 (SAT-00001) และนับต่อจากเลขสูงสุดที่มีอยู่จริงในระบบ
+  const nextRef = Math.max(0, ...numericRefs) + 1;
   const ref = overrideMeta?.ref || padRef(nextRef);
   const id =
     overrideMeta?.id ??
