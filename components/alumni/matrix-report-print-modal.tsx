@@ -218,9 +218,9 @@ export function MatrixReportPrintModal({
                 <span className="font-semibold text-white">
                   {selectedYear === "all" ? "รวมสะสมทุกปีงบประมาณ (2547 - 2569)" : `พ.ศ. ${selectedYear}`}
                 </span>{" "}
-                • สายวิชาชีพ:{" "}
+                • สายงาน:{" "}
                 <span className="font-semibold text-white">
-                  {selectedCategory === "all" ? "ทุกสายวิชาชีพ" : selectedCategory}
+                  {selectedCategory === "all" ? "ทุกสายงาน" : selectedCategory}
                 </span>{" "}
                 • จำนวน: {matrixData.length} หลักสูตร
               </p>
@@ -288,8 +288,8 @@ export function MatrixReportPrintModal({
                     <span>ปีงบประมาณ {selectedYear === "all" ? "รวมสะสมทุกปี" : `พ.ศ. ${selectedYear}`}</span>
                   </div>
                   <p>
-                    <strong>สายวิชาชีพ:</strong>{" "}
-                    {selectedCategory === "all" ? "ทุกสายวิชาชีพ" : selectedCategory}
+                    <strong>สายงาน:</strong>{" "}
+                    {selectedCategory === "all" ? "ทุกสายงาน" : selectedCategory}
                   </p>
                   <p className="text-gray-500">
                     <strong>วันที่พิมพ์:</strong> {printedDateThai}

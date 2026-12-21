@@ -237,9 +237,9 @@ export function CourseTimelinePrintModal({
                 </span>
               </div>
               <p className="text-xs text-blue-200">
-                ข้อมูลประวัติศาสตร์ 23 ปี (พ.ศ. 2547 - 2569) • สายวิชาชีพ:{" "}
+                ข้อมูลประวัติศาสตร์ 23 ปี (พ.ศ. 2547 - 2569) • สายงาน:{" "}
                 <span className="font-semibold text-white">
-                  {selectedCategory === "all" ? "ทุกสายวิชาชีพ" : selectedCategory}
+                  {selectedCategory === "all" ? "ทุกสายงาน" : selectedCategory}
                 </span>{" "}
                 • แสดง {timelineData.length} หลักสูตร ({grandTotalTrainees.toLocaleString()} คน-ครั้ง)
               </p>
@@ -306,8 +306,8 @@ export function CourseTimelinePrintModal({
                     <span>ประวัติศาสตร์ 23 ปี (พ.ศ. 2547 – 2569)</span>
                   </div>
                   <p>
-                    <strong>สายวิชาชีพ:</strong>{" "}
-                    {selectedCategory === "all" ? "ทุกสายวิชาชีพ" : selectedCategory}
+                    <strong>สายงาน:</strong>{" "}
+                    {selectedCategory === "all" ? "ทุกสายงาน" : selectedCategory}
                   </p>
                   <p className="text-gray-500">
                     <strong>วันที่พิมพ์:</strong> {printedDateThai}
@@ -380,7 +380,7 @@ export function CourseTimelinePrintModal({
                       ชื่อหลักสูตร
                     </th>
                     <th className="py-1.5 px-1.5 text-left font-bold min-w-[70px] border-r border-blue-900/60">
-                      สายวิชาชีพ
+                      สายงาน
                     </th>
                     <th className="py-1.5 px-1 text-center font-bold text-amber-300 w-11 border-r border-blue-900/60">
                       จำนวนปี
@@ -519,7 +519,7 @@ export function CourseTimelinePrintModal({
                 </span>
                 <span className="flex items-center gap-1">
                   <span className="h-2 w-2 rounded-xs bg-amber-600" />
-                  <span>สายวิชาชีพอื่นๆ</span>
+                  <span>สายงานอื่นๆ</span>
                 </span>
               </div>
               <p className="text-gray-400">

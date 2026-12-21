@@ -280,7 +280,7 @@ export function ExecutiveOutcomeSummary({
           "ปี พ.ศ.": row.yearBE,
           หลักสูตร: c.courseTitle,
           ชื่อเต็ม: c.competency.fullNameTh,
-          สายวิชาชีพ: c.category,
+          สายงาน: c.category,
           "จำนวนผู้ผ่านอบรม": c.count,
           สมรรถนะหลักที่ได้รับ: c.competency.competencySummary,
         });
@@ -643,7 +643,7 @@ export function ExecutiveOutcomeSummary({
                     <div className="rounded-xl border border-blue-100 bg-blue-50/35 p-3 space-y-2">
                       <div className="flex items-center justify-between text-[10.5px]">
                         <span className="font-bold text-blue-900">
-                          สายวิชาชีพ: {activeHistoricalCourseItem.category}
+                          สายงาน: {activeHistoricalCourseItem.category}
                         </span>
                         <span className="font-mono font-bold text-[#16265E]">
                           ผ่านอบรม {activeHistoricalCourseItem.count} คน-ครั้ง
@@ -680,7 +680,7 @@ export function ExecutiveOutcomeSummary({
                 ? "แหล่งข้อมูล: โครงสร้างหลักสูตรปัจจุบัน (ซิงก์จากเมนูจัดการหลักสูตร)"
                 : selectedScope === "all"
                 ? "ครอบคลุม 4 หลักสูตรปีงบฯ 2570 และ 17 หลักสูตรมาตรฐานในทำเนียบ กกท."
-                : `จำแนกสายวิชาชีพปี ${selectedScope}: ${Object.entries(currentYearRow?.byCategory || {})
+                : `จำแนกสายงานปี ${selectedScope}: ${Object.entries(currentYearRow?.byCategory || {})
                     .map(([k, v]) => `${k} ${v} คน`)
                     .join(" · ") || "-"}`}
             </p>

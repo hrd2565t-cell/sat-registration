@@ -257,7 +257,7 @@ export function ExecutiveBriefingPrintModal({
               <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3">
                 <p className="text-[11px] font-bold text-indigo-900">ค่าเป้าหมายตามแผน</p>
                 <p className="mt-1 text-2xl font-black text-indigo-950">{matrixTotals.grandTarget}</p>
-                <p className="text-[10px] text-gray-500">คน ({matrixData.length} หลักสูตรวิชาชีพ)</p>
+                <p className="text-[10px] text-gray-500">คน ({matrixData.length} หลักสูตร)</p>
               </div>
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
                 <p className="text-[11px] font-bold text-emerald-900">% บรรลุเป้าหมาย</p>

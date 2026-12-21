@@ -478,7 +478,7 @@ export function TopTraineesModal({
                   <span className="text-[10px] text-gray-600 font-semibold">คน</span>
                 </div>
                 <p className="text-[9.5px] text-gray-500 mt-0.5 border-t border-blue-200/60 pt-1">
-                  Upskill / Reskill ข้ามสายวิชาชีพ
+                  Upskill / Reskill ข้ามสายงาน
                 </p>
               </div>
 

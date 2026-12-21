@@ -155,7 +155,7 @@ export function CourseTimelineTab({ trainees, onOpenPassport }: CourseTimelineTa
                 : "bg-gray-100 text-gray-600 hover:bg-gray-200"
             }`}
           >
-            ทุกสายวิชาชีพ ({timelineData.length})
+            ทุกสายงาน ({timelineData.length})
           </button>
           <button
             type="button"
@@ -250,7 +250,7 @@ export function CourseTimelineTab({ trainees, onOpenPassport }: CourseTimelineTa
               <thead className="bg-[#16265E] text-white select-none">
                 <tr>
                   <th className="py-3 px-3.5 font-bold sticky left-0 z-20 bg-[#16265E] min-w-[200px] border-r border-blue-900/50">
-                    หลักสูตร / สายวิชาชีพ
+                    หลักสูตร / สายงาน
                   </th>
                   <th className="py-3 px-2 text-center font-bold text-[11px] text-amber-300 w-16">
                     จำนวนปี
@@ -377,7 +377,7 @@ export function CourseTimelineTab({ trainees, onOpenPassport }: CourseTimelineTa
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-xs bg-amber-600" />
-                <span>สายวิชาชีพอื่นๆ</span>
+                <span>สายงานอื่นๆ</span>
               </span>
             </div>
             <p className="text-[11px] text-gray-400">

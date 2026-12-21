@@ -955,7 +955,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                   onChange={(e) => setMatrixCategoryFilter(e.target.value)}
                   className="rounded-lg border border-gray-300 bg-white p-1.5 text-xs text-gray-700 focus:border-[#16265E] focus:outline-hidden"
                 >
-                  <option value="all">ทุกสายวิชาชีพ ({allCategories.length} กลุ่ม)</option>
+                  <option value="all">ทุกสายงาน ({allCategories.length} กลุ่ม)</option>
                   {allCategories.map((c) => (
                     <option key={c} value={c}>
                       {c}
@@ -1999,11 +1999,11 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                 <span>🎯 สัดส่วนตามประเภทหลักสูตร</span>
               </h3>
               <p className="text-xs text-gray-500 mt-0.5">
-                จำแนกตามสายวิชาชีพบุคลากรกีฬา
+                จำแนกตามสายงานบุคลากรกีฬา
               </p>
             </div>
             <span className="rounded-md bg-purple-50 px-2.5 py-1 text-xs font-bold text-purple-700">
-              3 สายวิชาชีพ
+              3 สายงาน
             </span>
           </div>
 
