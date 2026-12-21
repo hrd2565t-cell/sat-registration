@@ -6,6 +6,8 @@ import { Header } from "@/components/layout/header";
 import { AppHeaderNav } from "@/components/layout/app-header-nav";
 import { useIsAdmin } from "@/lib/admin-auth";
 import { useAlumniStore, searchTrainees, type HistoricalTrainee, type TraineeSearchResult } from "@/lib/alumni-store";
+import { resolveCurrentAffiliationForPerson } from "@/lib/affiliation-history";
+import { useAffiliationHistoryStore } from "@/lib/affiliation-history-store";
 import { AlumniDirectoryTab } from "@/components/alumni/alumni-directory-tab";
 import { DutyTrackingTab } from "@/components/alumni/duty-tracking-tab";
 import { ProjectEvaluationTab } from "@/components/alumni/project-evaluation-tab";
@@ -32,6 +34,7 @@ export default function AlumniPage() {
 function AlumniContent() {
   const isAdmin = useIsAdmin();
   const pendingClaimsCount = usePendingClaimsCount();
+  const { profiles: affiliationProfiles } = useAffiliationHistoryStore();
   const {
     trainees,
     addDutyRecord,
@@ -209,55 +212,65 @@ function AlumniContent() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto">
-                {searchResults.map((person) => (
-                  <div
-                    key={person.uniqueKey}
-                    className="rounded-xl border border-gray-200 bg-gray-50/70 p-3 hover:bg-blue-50/50 hover:border-blue-300 transition-colors flex items-center justify-between gap-3 shadow-2xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-gray-900 truncate">{person.name}</p>
-                      <p className="text-[11px] text-gray-600 mt-0.5">
-                        {person.affiliationGroup ? `[${person.affiliationGroup}] ` : ""}{person.affiliation}
-                      </p>
-                      <p className="text-[10px] text-gray-400 font-mono mt-0.5">
-                        {person.personnelId ? `รหัส ${person.personnelId} · ` : ""}{person.records.length} หลักสูตรรับรอง (ปีล่าสุด พ.ศ. {person.latestYearBE})
-                      </p>
-                    </div>
+                {searchResults.map((person) => {
+                  const resolved = resolveCurrentAffiliationForPerson(
+                    person.records,
+                    affiliationProfiles
+                  );
+                  const displayGroup =
+                    resolved.currentAffiliationGroup || person.affiliationGroup;
+                  const displayAff =
+                    resolved.currentAffiliation || person.affiliation;
+                  return (
+                    <div
+                      key={person.uniqueKey}
+                      className="rounded-xl border border-gray-200 bg-gray-50/70 p-3 hover:bg-blue-50/50 hover:border-blue-300 transition-colors flex items-center justify-between gap-3 shadow-2xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-gray-900 truncate">{person.name}</p>
+                        <p className="text-[11px] text-gray-600 mt-0.5">
+                          {displayGroup ? `[${displayGroup}] ` : ""}{displayAff}
+                        </p>
+                        <p className="text-[10px] text-gray-400 font-mono mt-0.5">
+                          {person.personnelId ? `รหัส ${person.personnelId} · ` : ""}{person.records.length} หลักสูตรรับรอง (ปีล่าสุด พ.ศ. {person.latestYearBE})
+                          {resolved.hasTransferred ? " · 🔀 ย้ายสังกัด" : ""}
+                        </p>
+                      </div>
 
-                    <div className="flex flex-col gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPassportIdCard(person.idCard || person.uniqueKey);
-                          setSearchResults(null);
-                        }}
-                        className="rounded-lg bg-[#16265E] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#1e3a8a] transition-colors cursor-pointer"
-                      >
-                        🪪 พาสปอร์ต
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDigitalPassIdCard(person.idCard || person.uniqueKey);
-                          setSearchResults(null);
-                        }}
-                        className="rounded-lg bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-900 border border-amber-300 hover:bg-amber-200 transition-colors cursor-pointer"
-                      >
-                        📱 บัตรดิจิทัล
-                      </button>
-                      {(!person.idCard || person.idCard.startsWith("USR-")) && (
+                      <div className="flex flex-col gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
-                            setClaimTargetTrainee({
-                              id: person.records[0].id,
-                              personnelId: person.personnelId,
-                              name: person.name,
-                              affiliation: person.affiliation,
-                              affiliationGroup: person.affiliationGroup,
-                              courseTitle: person.records[0].courseTitle,
-                              latestYearBE: person.latestYearBE,
-                              totalCoursesCount: person.records.length,
+                            setPassportIdCard(person.idCard || person.uniqueKey);
+                            setSearchResults(null);
+                          }}
+                          className="rounded-lg bg-[#16265E] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#1e3a8a] transition-colors cursor-pointer"
+                        >
+                          🪪 พาสปอร์ต
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDigitalPassIdCard(person.idCard || person.uniqueKey);
+                            setSearchResults(null);
+                          }}
+                          className="rounded-lg bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-900 border border-amber-300 hover:bg-amber-200 transition-colors cursor-pointer"
+                        >
+                          📱 บัตรดิจิทัล
+                        </button>
+                        {(!person.idCard || person.idCard.startsWith("USR-")) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setClaimTargetTrainee({
+                                id: person.records[0].id,
+                                personnelId: person.personnelId,
+                                name: person.name,
+                                affiliation: displayAff,
+                                affiliationGroup: displayGroup,
+                                courseTitle: person.records[0].courseTitle,
+                                latestYearBE: person.latestYearBE,
+                                totalCoursesCount: person.records.length,
                             });
                             setSearchResults(null);
                           }}
@@ -269,7 +282,8 @@ function AlumniContent() {
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

@@ -212,7 +212,7 @@ export function ConflictDialog({
             เลือกหลักสูตรอื่น
           </Link>
           <Link
-            href={`/status?id=${encodeURIComponent(existingRecord.idCard)}`}
+            href={`/status?ref=${encodeURIComponent(existingRecord.ref)}`}
             className="inline-flex h-9 items-center justify-center rounded-[5px] bg-[#1e3a8a] px-4 text-[11.5px] font-semibold text-white shadow-sm transition-colors hover:bg-[#1e40af]"
           >
             ตรวจสอบสถานะการสมัคร

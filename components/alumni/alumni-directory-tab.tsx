@@ -7,14 +7,16 @@ import {
   STANDARD_COURSES,
   getAvailableAlumniYears,
   groupTraineesByPerson,
-  updatePersonAffiliation,
   isCloudConfigured,
 } from "@/lib/alumni-store";
 import {
   resolveCurrentAffiliationForPerson,
   type ResolvedPersonAffiliation,
 } from "@/lib/affiliation-history";
-import { useAffiliationHistoryStore } from "@/lib/affiliation-history-store";
+import {
+  recordAffiliationTransferViaApi,
+  useAffiliationHistoryStore,
+} from "@/lib/affiliation-history-store";
 import { loginAdmin } from "@/lib/admin-auth";
 import * as XLSX from "xlsx";
 import { DataCleansingModal } from "./data-cleansing-modal";
@@ -69,6 +71,7 @@ export function AlumniDirectoryTab({
   const [deleteTargetPerson, setDeleteTargetPerson] = useState<UniquePersonTrainee | null>(null);
   const [deletingRecordId, setDeletingRecordId] = useState<string | null>(null);
   const deletingRecordIdRef = useRef<string | null>(null);
+  const isSavingGroupRef = useRef(false);
 
   // Admin PIN Unlock Dialog State
   const [showPinPrompt, setShowPinPrompt] = useState<boolean>(false);
@@ -106,13 +109,6 @@ export function AlumniDirectoryTab({
     setEditingGroupValue(currentGroup || "หน่วยงานภายนอก");
   };
 
-  const handleSaveGroup = (personId: string, personName: string) => {
-    const count = updatePersonAffiliation(personId, editingGroupValue);
-    setEditingGroupPersonId(null);
-    setToastMessage(`✅ ปรับกลุ่มหน่วยงานของ "${personName}" เป็น "${editingGroupValue}" เรียบร้อยแล้ว (อัปเดต ${count} รายการ)`);
-    setTimeout(() => setToastMessage(null), 4000);
-  };
-
   const handleCancelEditGroup = () => {
     setEditingGroupPersonId(null);
   };
@@ -148,6 +144,45 @@ export function AlumniDirectoryTab({
     }
     return map;
   }, [uniquePersons, affiliationProfiles]);
+
+  const handleSaveGroup = async (personId: string, personName: string) => {
+    if (isSavingGroupRef.current) return;
+    const resolved = resolvedAffMap.get(personId);
+    const person = uniquePersons.find((u) => u.personnelId === personId);
+    const currentAff =
+      resolved?.currentAffiliation || person?.affiliation || editingGroupValue;
+    const currentGrp =
+      resolved?.currentAffiliationGroup || person?.affiliationGroup;
+
+    isSavingGroupRef.current = true;
+    try {
+      const res = await recordAffiliationTransferViaApi({
+        personnelKey: personId,
+        fromAffiliation: currentAff,
+        fromGroup: currentGrp,
+        toAffiliation: currentAff,
+        toGroup: editingGroupValue,
+        source: "admin_edit",
+        mode: "transfer",
+        reason: "เจ้าหน้าที่ปรับกลุ่มหน่วยงานผ่านตารางทำเนียบ",
+      });
+
+      if (!res.ok) {
+        window.alert(
+          `ไม่สามารถปรับกลุ่มหน่วยงานได้: ${res.error || "กรุณาลองใหม่อีกครั้ง"}`
+        );
+        return;
+      }
+
+      setEditingGroupPersonId(null);
+      setToastMessage(
+        `✅ ปรับกลุ่มหน่วยงานปัจจุบันของ "${personName}" เป็น "${editingGroupValue}" เรียบร้อยแล้ว (คงประวัติอบรมปีเก่าไว้)`
+      );
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      isSavingGroupRef.current = false;
+    }
+  };
 
   const availableYears = useMemo(() => getAvailableAlumniYears(trainees), [trainees]);
   const latestYearBE = availableYears[0] || 2569;

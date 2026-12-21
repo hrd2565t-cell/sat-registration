@@ -5,6 +5,8 @@ import Image from "next/image";
 import QRCode from "qrcode";
 import type { HistoricalTrainee } from "@/lib/alumni-store";
 import { getTraineePassport } from "@/lib/alumni-store";
+import { resolveCurrentAffiliationForPerson } from "@/lib/affiliation-history";
+import { useAffiliationHistoryStore } from "@/lib/affiliation-history-store";
 
 interface DigitalPassModalProps {
   idCard: string;
@@ -18,6 +20,10 @@ export function DigitalPassModal({
   onClose,
 }: DigitalPassModalProps) {
   const passport = getTraineePassport(idCard, allTrainees);
+  const { profiles: affiliationProfiles } = useAffiliationHistoryStore();
+  const resolvedAffiliation = passport
+    ? resolveCurrentAffiliationForPerson(passport.records, affiliationProfiles)
+    : null;
   const cardRef = useRef<HTMLDivElement>(null);
 
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
@@ -316,13 +322,16 @@ export function DigitalPassModal({
 
             {/* Position / Credential Title */}
             <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
-              {primary.affiliationGroup && (
+              {(resolvedAffiliation?.currentAffiliationGroup ||
+                primary.affiliationGroup) && (
                 <span className="rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-extrabold text-[#1a1438] shadow-xs">
-                  🏛️ {primary.affiliationGroup}
+                  🏛️{" "}
+                  {resolvedAffiliation?.currentAffiliationGroup ||
+                    primary.affiliationGroup}
                 </span>
               )}
               <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-blue-100 border border-white/15">
-                {primary.affiliation}
+                {resolvedAffiliation?.currentAffiliation || primary.affiliation}
               </span>
             </div>
 

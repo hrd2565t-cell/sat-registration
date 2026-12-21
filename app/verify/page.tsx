@@ -13,6 +13,8 @@ import {
   searchTrainees,
   type TraineeSearchResult,
 } from "@/lib/alumni-store";
+import { resolveCurrentAffiliationForPerson } from "@/lib/affiliation-history";
+import { useAffiliationHistoryStore } from "@/lib/affiliation-history-store";
 
 interface QrScannerInstance {
   isScanning: boolean;
@@ -48,6 +50,7 @@ function VerifyContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { trainees } = useAlumniStore();
+  const { profiles: affiliationProfiles } = useAffiliationHistoryStore();
   const cloudLoaded = useAlumniCloudLoaded();
   const mounted = useMounted();
 
@@ -79,6 +82,9 @@ function VerifyContent() {
       : searchQuery;
 
   const passport = targetId ? getTraineePassport(targetId, trainees) : null;
+  const passportResolved = passport
+    ? resolveCurrentAffiliationForPerson(passport.records, affiliationProfiles)
+    : null;
   const passportCleanIdCard = passport
     ? passport.primary.idCard.replace(/\D/g, "")
     : "";
@@ -302,32 +308,43 @@ function VerifyContent() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {candidateMatches.map((person) => (
-                  <div
-                    key={person.uniqueKey}
-                    className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4 hover:bg-blue-50/50 hover:border-blue-300 transition-colors flex items-center justify-between gap-3 shadow-2xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-gray-900 truncate">{person.name}</p>
-                      <p className="text-xs text-gray-600 mt-0.5">
-                        {person.affiliationGroup ? `[${person.affiliationGroup}] ` : ""}{person.affiliation}
-                      </p>
-                      <p className="text-[11px] text-gray-400 mt-1 font-mono">
-                        {person.records.length} หลักสูตรรับรอง (ปีล่าสุด พ.ศ. {person.latestYearBE})
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        router.push(`/verify?idCard=${encodeURIComponent(person.idCard || person.uniqueKey)}`);
-                      }}
-                      className="shrink-0 rounded-xl bg-[#16265E] px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#1e3a8a] transition-colors cursor-pointer"
+                {candidateMatches.map((person) => {
+                  const resolved = resolveCurrentAffiliationForPerson(
+                    person.records,
+                    affiliationProfiles
+                  );
+                  const displayGroup =
+                    resolved.currentAffiliationGroup || person.affiliationGroup;
+                  const displayAff =
+                    resolved.currentAffiliation || person.affiliation;
+                  return (
+                    <div
+                      key={person.uniqueKey}
+                      className="rounded-2xl border border-gray-200 bg-gray-50/70 p-4 hover:bg-blue-50/50 hover:border-blue-300 transition-colors flex items-center justify-between gap-3 shadow-2xs"
                     >
-                      🛡️ ตรวจสอบ
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-gray-900 truncate">{person.name}</p>
+                        <p className="text-xs text-gray-600 mt-0.5">
+                          {displayGroup ? `[${displayGroup}] ` : ""}{displayAff}
+                        </p>
+                        <p className="text-[11px] text-gray-400 mt-1 font-mono">
+                          {person.records.length} หลักสูตรรับรอง (ปีล่าสุด พ.ศ. {person.latestYearBE})
+                          {resolved.hasTransferred ? " · 🔀 ย้ายสังกัด" : ""}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          router.push(`/verify?idCard=${encodeURIComponent(person.idCard || person.uniqueKey)}`);
+                        }}
+                        className="shrink-0 rounded-xl bg-[#16265E] px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-[#1e3a8a] transition-colors cursor-pointer"
+                      >
+                        🛡️ ตรวจสอบ
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ) : passport ? (
@@ -366,14 +383,23 @@ function VerifyContent() {
 
                 <div className="text-center sm:text-left flex-1 min-w-0">
                   <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
-                    {passport.primary.affiliationGroup && (
+                    {(passportResolved?.currentAffiliationGroup ||
+                      passport.primary.affiliationGroup) && (
                       <span className="rounded-md bg-blue-100 px-2.5 py-0.5 text-xs font-bold text-[#16265E]">
-                        🏛️ {passport.primary.affiliationGroup}
+                        🏛️{" "}
+                        {passportResolved?.currentAffiliationGroup ||
+                          passport.primary.affiliationGroup}
                       </span>
                     )}
                     <span className="rounded-md bg-gray-200/80 px-2.5 py-0.5 text-xs font-semibold text-gray-700">
-                      {passport.primary.affiliation}
+                      {passportResolved?.currentAffiliation ||
+                        passport.primary.affiliation}
                     </span>
+                    {passportResolved?.hasTransferred && (
+                      <span className="rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-bold text-indigo-800">
+                        🔀 ย้ายสังกัด
+                      </span>
+                    )}
                   </div>
 
                   <h3 className="mt-1.5 text-xl font-black text-gray-900 leading-tight">

@@ -10,6 +10,11 @@ import {
   type DutyRecord,
 } from "@/lib/alumni-store";
 import {
+  normalizeAffiliationKey,
+  resolveCurrentAffiliationForPerson,
+} from "@/lib/affiliation-history";
+import { useAffiliationHistoryStore } from "@/lib/affiliation-history-store";
+import {
   AFFILIATION_GROUP_OPTIONS,
   buildAffiliationSuggestions,
   getSubAffiliationFieldMeta,
@@ -18,7 +23,10 @@ import {
 } from "@/lib/affiliation-helpers";
 import { useNationalAssociationsStore } from "@/lib/associations-store";
 import { AssociationAutocompleteInput } from "@/components/register/association-autocomplete-input";
-import { checkPendingClaimStatus } from "@/lib/claims-store";
+import {
+  checkPendingClaimStatus,
+  submitProfileClaim,
+} from "@/lib/claims-store";
 import { isValidThaiIdCard, formatThaiIdCard } from "@/lib/validation";
 import { DutyRecordModal } from "./duty-record-modal";
 
@@ -36,6 +44,7 @@ export function TraineePortalModal({
   onOpenPassport,
 }: TraineePortalModalProps) {
   const { trainees } = useAlumniStore();
+  const { profiles: affiliationProfiles } = useAffiliationHistoryStore();
   const { associations: nationalAssociations } = useNationalAssociationsStore();
 
   const initialCleanId = initialIdCard.replace(/\D/g, "");
@@ -49,6 +58,12 @@ export function TraineePortalModal({
     initialPassport.primary.idCard.replace(/\D/g, "") === initialCleanId
       ? initialPassport.primary
       : undefined;
+  const initialResolved = initialPassport
+    ? resolveCurrentAffiliationForPerson(
+        initialPassport.records,
+        affiliationProfiles
+      )
+    : null;
 
   const [idCardInput, setIdCardInput] = useState(
     initialCleanId ? formatThaiIdCard(initialCleanId) : ""
@@ -63,18 +78,25 @@ export function TraineePortalModal({
 
   const [activeTab, setActiveTab] = useState<"certs" | "edit" | "duties">("certs");
 
-  // Edit Profile Form State (pre-filled from consolidated passport profile)
+  // Edit Profile Form State (pre-filled from consolidated passport profile + current affiliation history)
   const [editPhone, setEditPhone] = useState(initialMatched?.phone || "");
   const [editEmail, setEditEmail] = useState(initialMatched?.email || "");
   const [editAffiliationGroup, setEditAffiliationGroup] =
     useState<AffiliationGroupOption>(
-      isValidAffiliationGroup(initialMatched?.affiliationGroup)
-        ? initialMatched.affiliationGroup
+      isValidAffiliationGroup(
+        initialResolved?.currentAffiliationGroup ||
+          initialMatched?.affiliationGroup
+      )
+        ? ((initialResolved?.currentAffiliationGroup ||
+            initialMatched?.affiliationGroup) as AffiliationGroupOption)
         : AFFILIATION_GROUP_OPTIONS[0]
     );
   const [editAffiliation, setEditAffiliation] = useState(
-    initialMatched?.affiliation || ""
+    initialResolved?.currentAffiliation || initialMatched?.affiliation || ""
   );
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const isSavingProfileRef = useRef(false);
+  const [profileError, setProfileError] = useState("");
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // New Duty Report Modal State
@@ -105,16 +127,35 @@ export function TraineePortalModal({
     allDuties: [] as DutyRecord[],
   };
 
-  // Populate edit fields from consolidated profile
-  const initEditFields = (trainee: HistoricalTrainee) => {
+  const resolvedAffiliation = resolveCurrentAffiliationForPerson(
+    records,
+    affiliationProfiles
+  );
+  const currentAffiliation =
+    resolvedAffiliation.currentAffiliation || primary?.affiliation || "";
+  const currentAffiliationGroup =
+    resolvedAffiliation.currentAffiliationGroup ||
+    primary?.affiliationGroup ||
+    "";
+
+  // Populate edit fields from consolidated profile + current affiliation history
+  const initEditFields = (
+    trainee: HistoricalTrainee,
+    targetRecords: HistoricalTrainee[] = records
+  ) => {
+    const resolved = resolveCurrentAffiliationForPerson(
+      targetRecords,
+      affiliationProfiles
+    );
+    const nextGrp = resolved.currentAffiliationGroup || trainee.affiliationGroup;
+    const nextAff = resolved.currentAffiliation || trainee.affiliation || "";
     setEditPhone(trainee.phone || "");
     setEditEmail(trainee.email || "");
     setEditAffiliationGroup(
-      isValidAffiliationGroup(trainee.affiliationGroup)
-        ? trainee.affiliationGroup
-        : AFFILIATION_GROUP_OPTIONS[0]
+      isValidAffiliationGroup(nextGrp) ? nextGrp : AFFILIATION_GROUP_OPTIONS[0]
     );
-    setEditAffiliation(trainee.affiliation || "");
+    setEditAffiliation(nextAff);
+    setProfileError("");
   };
 
   const handleIdChange = (val: string) => {
@@ -149,10 +190,10 @@ export function TraineePortalModal({
         ? matchedPassport.primary
         : undefined;
 
-    if (matchedPrimary) {
+    if (matchedPrimary && matchedPassport) {
       isLoggingInRef.current = false;
       setLoggedInIdCard(cleanId);
-      initEditFields(matchedPrimary);
+      initEditFields(matchedPrimary, matchedPassport.records);
       setLoginError("");
       return;
     }
@@ -176,24 +217,103 @@ export function TraineePortalModal({
     }
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!loggedInIdCard || !primary) return;
+    if (!loggedInIdCard || !primary || isSavingProfileRef.current) return;
 
-    if (!editAffiliation.trim()) {
-      alert("กรุณาระบุสมาคมกีฬาหรือสังกัดปัจจุบัน");
+    const nextPhone = editPhone.trim();
+    const nextEmail = editEmail.trim();
+    const nextAff = editAffiliation.trim();
+    const nextGrp = editAffiliationGroup;
+
+    if (!nextAff) {
+      setProfileError("กรุณาระบุสมาคมกีฬาหรือสังกัดปัจจุบัน");
       return;
     }
 
-    updatePersonProfile(loggedInIdCard, {
-      phone: editPhone.trim() || undefined,
-      email: editEmail.trim() || undefined,
-      affiliationGroup: editAffiliationGroup,
-      affiliation: editAffiliation.trim(),
-    });
+    const contactChanged =
+      nextPhone !== (primary.phone || "").trim() ||
+      nextEmail !== (primary.email || "").trim();
+    const affChanged =
+      normalizeAffiliationKey(nextAff) !==
+        normalizeAffiliationKey(currentAffiliation) ||
+      normalizeAffiliationKey(nextGrp) !==
+        normalizeAffiliationKey(currentAffiliationGroup);
 
-    setToastMsg("✓ อัปเดตข้อมูลส่วนตัวและสังกัดเรียบร้อยแล้ว (อัปเดตทุกหลักสูตร)");
-    setTimeout(() => setToastMsg(null), 4000);
+    if (!contactChanged && !affChanged) {
+      setProfileError("");
+      setToastMsg("ไม่มีข้อมูลที่เปลี่ยนแปลง");
+      setTimeout(() => setToastMsg(null), 3000);
+      return;
+    }
+
+    if (affChanged && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      setProfileError(
+        "กรุณาระบุอีเมลที่ถูกต้อง เพื่อส่งคำขอย้ายสังกัดและรับการแจ้งผลจากเจ้าหน้าที่ กกท."
+      );
+      return;
+    }
+
+    isSavingProfileRef.current = true;
+    setIsSavingProfile(true);
+    setProfileError("");
+
+    try {
+      // อัปเดตเฉพาะข้อมูลติดต่อบนแถวเดิมเท่านั้น (ห้ามเขียนทับสังกัดประวัติปีเก่า)
+      if (contactChanged) {
+        updatePersonProfile(loggedInIdCard, {
+          phone: nextPhone || undefined,
+          email: nextEmail || undefined,
+        });
+      }
+
+      let claimId: string | undefined;
+      if (affChanged) {
+        const res = await submitProfileClaim({
+          requestType: "affiliation_change",
+          traineeId: primary.id,
+          traineePersonnelId: primary.personnelId || primary.id,
+          traineeName: primary.name,
+          currentAffiliation: currentAffiliation || primary.affiliation,
+          currentAffiliationGroup:
+            currentAffiliationGroup || primary.affiliationGroup,
+          currentCourseTitle: primary.courseTitle,
+          latestYearBE: primary.yearBE,
+          totalCoursesCount: records.length,
+          claimantName: primary.name,
+          idCard: loggedInIdCard,
+          phone: nextPhone || primary.phone || "",
+          email: nextEmail,
+          newAffiliation: nextAff,
+          newAffiliationGroup: nextGrp,
+          note: "แจ้งย้ายสังกัดผ่านพอร์ทัลบุคลากรกีฬา",
+        });
+
+        if (!res.success) {
+          setProfileError(
+            res.error || "ไม่สามารถส่งคำขอย้ายสังกัดได้ กรุณาลองใหม่อีกครั้ง"
+          );
+          return;
+        }
+        claimId = res.claim?.id;
+      }
+
+      if (contactChanged && affChanged) {
+        setToastMsg(
+          `✓ อัปเดตเบอร์โทร/อีเมลแล้ว และส่งคำขอย้ายสังกัดให้เจ้าหน้าที่ กกท. ตรวจสอบแล้ว${claimId ? ` (รหัส: ${claimId})` : ""}`
+        );
+      } else if (affChanged) {
+        setToastMsg(
+          `✓ ส่งคำขอย้ายสังกัดให้เจ้าหน้าที่ กกท. ตรวจสอบแล้ว${claimId ? ` (รหัส: ${claimId})` : ""} — ประวัติอบรมปีเก่าจะไม่ถูกเขียนทับ`
+        );
+      } else {
+        setToastMsg("✓ อัปเดตเบอร์โทรศัพท์และอีเมลเรียบร้อยแล้ว");
+      }
+      setTimeout(() => setToastMsg(null), 5000);
+    } finally {
+      isSavingProfileRef.current = false;
+      setIsSavingProfile(false);
+    }
   };
 
   const handleSaveNewDuty = (
@@ -349,8 +469,15 @@ export function TraineePortalModal({
                         ✓ ยืนยันตัวตนแล้ว
                       </span>
                     </div>
-                    <p className="text-xs text-blue-200 mt-0.5">
-                      📍 {primary.affiliation} · 🪪 {formatThaiIdCard(loggedInIdCard)}
+                    <p className="text-xs text-blue-200 mt-0.5 flex flex-wrap items-center gap-1.5">
+                      <span>
+                        📍 {currentAffiliation} · 🪪 {formatThaiIdCard(loggedInIdCard)}
+                      </span>
+                      {resolvedAffiliation.hasTransferred && (
+                        <span className="rounded bg-indigo-500/40 border border-indigo-200/40 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          🔀 ย้ายสังกัด
+                        </span>
+                      )}
                     </p>
                   </div>
                 </div>
@@ -479,9 +606,9 @@ export function TraineePortalModal({
                         <strong>{primary.email || "ยังไม่ได้ระบุ"}</strong>
                       </p>
                       <p className="sm:col-span-2">
-                        🏛️ กลุ่มเดิม:{" "}
-                        <strong>{primary.affiliationGroup || "ยังไม่ได้ระบุ"}</strong>{" "}
-                        · สังกัดเดิม: <strong>{primary.affiliation || "-"}</strong>
+                        🏛️ กลุ่มปัจจุบัน:{" "}
+                        <strong>{currentAffiliationGroup || "ยังไม่ได้ระบุ"}</strong>{" "}
+                        · สังกัดปัจจุบัน: <strong>{currentAffiliation || "-"}</strong>
                       </p>
                     </div>
                   </div>
@@ -573,23 +700,33 @@ export function TraineePortalModal({
                       </>
                     )}
                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
-                      <span>สังกัดเดิม: {primary.affiliation || "-"}</span>
+                      <span>สังกัดปัจจุบัน: {currentAffiliation || "-"}</span>
                       <button
                         type="button"
-                        onClick={() => initEditFields(primary)}
+                        onClick={() => initEditFields(primary, records)}
                         className="font-bold text-[#16265E] hover:underline cursor-pointer"
                       >
                         ↺ คืนค่าเดิม
                       </button>
                     </div>
+                    <p className="mt-1.5 rounded-lg border border-indigo-100 bg-indigo-50/60 px-2.5 py-1.5 text-[10.5px] text-indigo-900">
+                      <strong>หมายเหตุ:</strong> การแก้ไขเบอร์โทร/อีเมลมีผลทันที ส่วนการเปลี่ยนสังกัดหรือกลุ่มหน่วยงานจะส่งเป็น{" "}
+                      <strong>คำขอย้ายสังกัด</strong> ให้เจ้าหน้าที่ กกท. อนุมัติ เพื่อคงยอดประวัติการอบรมในปีก่อนหน้าของสมาคมเดิมไว้ครบถ้วน
+                    </p>
+                    {profileError && (
+                      <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
+                        ⚠️ {profileError}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex justify-end pt-2">
                     <button
                       type="submit"
-                      className="rounded-xl bg-[#16265E] px-6 py-2.5 text-xs font-bold text-white hover:bg-[#1e3a8a] transition-all shadow-md cursor-pointer"
+                      disabled={isSavingProfile}
+                      className="rounded-xl bg-[#16265E] px-6 py-2.5 text-xs font-bold text-white hover:bg-[#1e3a8a] disabled:opacity-50 transition-all shadow-md cursor-pointer"
                     >
-                      บันทึกการเปลี่ยนแปลง
+                      {isSavingProfile ? "กำลังบันทึก..." : "บันทึกการเปลี่ยนแปลง"}
                     </button>
                   </div>
                 </form>
