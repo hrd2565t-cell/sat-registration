@@ -9,6 +9,15 @@ import {
   type HistoricalTrainee,
   type DutyRecord,
 } from "@/lib/alumni-store";
+import {
+  AFFILIATION_GROUP_OPTIONS,
+  buildAffiliationSuggestions,
+  getSubAffiliationFieldMeta,
+  isValidAffiliationGroup,
+  type AffiliationGroupOption,
+} from "@/lib/affiliation-helpers";
+import { useNationalAssociationsStore } from "@/lib/associations-store";
+import { AssociationAutocompleteInput } from "@/components/register/association-autocomplete-input";
 import { checkPendingClaimStatus } from "@/lib/claims-store";
 import { isValidThaiIdCard, formatThaiIdCard } from "@/lib/validation";
 import { DutyRecordModal } from "./duty-record-modal";
@@ -27,35 +36,59 @@ export function TraineePortalModal({
   onOpenPassport,
 }: TraineePortalModalProps) {
   const { trainees } = useAlumniStore();
+  const { associations: nationalAssociations } = useNationalAssociationsStore();
+
+  const initialCleanId = initialIdCard.replace(/\D/g, "");
+  const initialPassport =
+    initialCleanId.length === 13
+      ? getTraineePassport(initialCleanId, trainees)
+      : undefined;
+  const initialMatched =
+    initialPassport &&
+    initialPassport.primary.idCard &&
+    initialPassport.primary.idCard.replace(/\D/g, "") === initialCleanId
+      ? initialPassport.primary
+      : undefined;
 
   const [idCardInput, setIdCardInput] = useState(
-    initialIdCard ? formatThaiIdCard(initialIdCard.replace(/\D/g, "")) : ""
+    initialCleanId ? formatThaiIdCard(initialCleanId) : ""
   );
   const [phoneInput, setPhoneInput] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const isLoggingInRef = useRef(false);
-  const [loggedInIdCard, setLoggedInIdCard] = useState<string | null>(() => {
-    const clean = initialIdCard.replace(/\D/g, "");
-    if (clean.length === 13) {
-      const match = trainees.find(
-        (t) => t.idCard && t.idCard.replace(/\D/g, "") === clean
-      );
-      return match ? clean : null;
-    }
-    return null;
-  });
+  const [loggedInIdCard, setLoggedInIdCard] = useState<string | null>(
+    initialMatched ? initialCleanId : null
+  );
 
   const [activeTab, setActiveTab] = useState<"certs" | "edit" | "duties">("certs");
 
-  // Edit Profile Form State
-  const [editPhone, setEditPhone] = useState("");
-  const [editEmail, setEditEmail] = useState("");
-  const [editAffiliation, setEditAffiliation] = useState("");
+  // Edit Profile Form State (pre-filled from consolidated passport profile)
+  const [editPhone, setEditPhone] = useState(initialMatched?.phone || "");
+  const [editEmail, setEditEmail] = useState(initialMatched?.email || "");
+  const [editAffiliationGroup, setEditAffiliationGroup] =
+    useState<AffiliationGroupOption>(
+      isValidAffiliationGroup(initialMatched?.affiliationGroup)
+        ? initialMatched.affiliationGroup
+        : AFFILIATION_GROUP_OPTIONS[0]
+    );
+  const [editAffiliation, setEditAffiliation] = useState(
+    initialMatched?.affiliation || ""
+  );
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // New Duty Report Modal State
   const [isAddDutyOpen, setIsAddDutyOpen] = useState(false);
+
+  const suggestions = useMemo(
+    () => buildAffiliationSuggestions(editAffiliationGroup, nationalAssociations),
+    [editAffiliationGroup, nationalAssociations]
+  );
+
+  const fieldMeta = useMemo(
+    () => getSubAffiliationFieldMeta(editAffiliationGroup),
+    [editAffiliationGroup]
+  );
 
   const cleanId = idCardInput.replace(/\D/g, "");
   const isIdValid = cleanId.length === 13 && isValidThaiIdCard(cleanId);
@@ -72,10 +105,15 @@ export function TraineePortalModal({
     allDuties: [] as DutyRecord[],
   };
 
-  // Populate edit fields when logging in
+  // Populate edit fields from consolidated profile
   const initEditFields = (trainee: HistoricalTrainee) => {
     setEditPhone(trainee.phone || "");
     setEditEmail(trainee.email || "");
+    setEditAffiliationGroup(
+      isValidAffiliationGroup(trainee.affiliationGroup)
+        ? trainee.affiliationGroup
+        : AFFILIATION_GROUP_OPTIONS[0]
+    );
     setEditAffiliation(trainee.affiliation || "");
   };
 
@@ -102,15 +140,19 @@ export function TraineePortalModal({
       return;
     }
 
-    // Find trainee with this 13-digit ID
-    const match = trainees.find(
-      (t) => t.idCard && t.idCard.replace(/\D/g, "") === cleanId
-    );
+    // Find trainee passport consolidating data across all courses for this 13-digit ID
+    const matchedPassport = getTraineePassport(cleanId, trainees);
+    const matchedPrimary =
+      matchedPassport &&
+      matchedPassport.primary.idCard &&
+      matchedPassport.primary.idCard.replace(/\D/g, "") === cleanId
+        ? matchedPassport.primary
+        : undefined;
 
-    if (match) {
+    if (matchedPrimary) {
       isLoggingInRef.current = false;
       setLoggedInIdCard(cleanId);
-      initEditFields(match);
+      initEditFields(matchedPrimary);
       setLoginError("");
       return;
     }
@@ -144,12 +186,13 @@ export function TraineePortalModal({
     }
 
     updatePersonProfile(loggedInIdCard, {
-      phone: editPhone.trim(),
-      email: editEmail.trim(),
+      phone: editPhone.trim() || undefined,
+      email: editEmail.trim() || undefined,
+      affiliationGroup: editAffiliationGroup,
       affiliation: editAffiliation.trim(),
     });
 
-    setToastMsg("✓ อัปเดตข้อมูลส่วนตัวเรียบร้อยแล้ว");
+    setToastMsg("✓ อัปเดตข้อมูลส่วนตัวและสังกัดเรียบร้อยแล้ว (อัปเดตทุกหลักสูตร)");
     setTimeout(() => setToastMsg(null), 4000);
   };
 
@@ -347,7 +390,10 @@ export function TraineePortalModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab("edit")}
+                  onClick={() => {
+                    if (primary) initEditFields(primary);
+                    setActiveTab("edit");
+                  }}
                   className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-all cursor-pointer ${
                     activeTab === "edit"
                       ? "bg-[#16265E] text-white shadow-xs"
@@ -418,6 +464,28 @@ export function TraineePortalModal({
               {/* TAB 2: EDIT PROFILE */}
               {activeTab === "edit" && (
                 <form onSubmit={handleSaveProfile} className="space-y-4">
+                  {/* Current Profile Summary */}
+                  <div className="rounded-2xl bg-gradient-to-br from-gray-50 to-blue-50/50 p-3.5 border border-blue-100 text-xs space-y-1">
+                    <span className="text-[10.5px] font-bold text-[#16265E] uppercase tracking-wider block">
+                      ข้อมูลเดิมในระบบปัจจุบัน (ดึงล่าสุดจากทุกหลักสูตรของท่าน)
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-gray-700 pt-0.5">
+                      <p>
+                        📞 เบอร์โทรเดิม:{" "}
+                        <strong>{primary.phone || "ยังไม่ได้ระบุ"}</strong>
+                      </p>
+                      <p className="truncate">
+                        ✉️ อีเมลเดิม:{" "}
+                        <strong>{primary.email || "ยังไม่ได้ระบุ"}</strong>
+                      </p>
+                      <p className="sm:col-span-2">
+                        🏛️ กลุ่มเดิม:{" "}
+                        <strong>{primary.affiliationGroup || "ยังไม่ได้ระบุ"}</strong>{" "}
+                        · สังกัดเดิม: <strong>{primary.affiliation || "-"}</strong>
+                      </p>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <div>
                       <label className="text-xs font-bold text-gray-700 block mb-1">
@@ -427,7 +495,7 @@ export function TraineePortalModal({
                         type="tel"
                         value={editPhone}
                         onChange={(e) => setEditPhone(e.target.value)}
-                        placeholder="08X-XXX-XXXX"
+                        placeholder={primary.phone || "08X-XXX-XXXX"}
                         className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-xs text-gray-900 focus:border-[#16265E] focus:outline-hidden"
                       />
                     </div>
@@ -440,7 +508,7 @@ export function TraineePortalModal({
                         type="email"
                         value={editEmail}
                         onChange={(e) => setEditEmail(e.target.value)}
-                        placeholder="name@example.com"
+                        placeholder={primary.email || "name@example.com"}
                         className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-xs text-gray-900 focus:border-[#16265E] focus:outline-hidden"
                       />
                     </div>
@@ -448,16 +516,72 @@ export function TraineePortalModal({
 
                   <div>
                     <label className="text-xs font-bold text-gray-700 block mb-1">
-                      สมาคมกีฬา / สังกัดหน่วยงานปัจจุบัน
+                      กลุ่มหน่วยงาน (5 กลุ่มหลัก)
                     </label>
-                    <input
-                      type="text"
-                      required
-                      value={editAffiliation}
-                      onChange={(e) => setEditAffiliation(e.target.value)}
-                      placeholder="เช่น สมาคมกีฬาว่ายน้ำแห่งประเทศไทย"
-                      className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-xs text-gray-900 focus:border-[#16265E] focus:outline-hidden"
-                    />
+                    <select
+                      value={editAffiliationGroup}
+                      onChange={(e) => {
+                        setEditAffiliationGroup(
+                          e.target.value as AffiliationGroupOption
+                        );
+                        setEditAffiliation("");
+                      }}
+                      className="w-full rounded-xl border border-gray-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-gray-900 focus:border-[#16265E] focus:outline-hidden"
+                    >
+                      {AFFILIATION_GROUP_OPTIONS.map((grp) => (
+                        <option key={grp} value={grp}>
+                          {grp}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    {suggestions ? (
+                      <AssociationAutocompleteInput
+                        id="portal-edit-affiliation"
+                        label={fieldMeta.label}
+                        required
+                        placeholder={fieldMeta.placeholder}
+                        value={editAffiliation}
+                        onChange={setEditAffiliation}
+                        suggestions={suggestions}
+                        listTitle={
+                          editAffiliationGroup === "สมาคมกีฬาแห่งประเทศไทย"
+                            ? `รายชื่อสมาคมกีฬาแห่งประเทศไทย (${suggestions.length} สมาคม)`
+                            : `รายชื่อสมาคมกีฬาแห่งจังหวัด (${suggestions.length} จังหวัด)`
+                        }
+                      />
+                    ) : (
+                      <>
+                        <label
+                          htmlFor="portal-edit-affiliation"
+                          className="text-xs font-bold text-gray-700 block mb-1"
+                        >
+                          สมาคมกีฬา / สังกัดหน่วยงานปัจจุบัน{" "}
+                          <span className="text-red-500">*</span>
+                        </label>
+                        <input
+                          id="portal-edit-affiliation"
+                          type="text"
+                          required
+                          value={editAffiliation}
+                          onChange={(e) => setEditAffiliation(e.target.value)}
+                          placeholder={fieldMeta.placeholder}
+                          className="w-full rounded-xl border border-gray-300 px-3.5 py-2.5 text-xs text-gray-900 focus:border-[#16265E] focus:outline-hidden"
+                        />
+                      </>
+                    )}
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
+                      <span>สังกัดเดิม: {primary.affiliation || "-"}</span>
+                      <button
+                        type="button"
+                        onClick={() => initEditFields(primary)}
+                        className="font-bold text-[#16265E] hover:underline cursor-pointer"
+                      >
+                        ↺ คืนค่าเดิม
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex justify-end pt-2">

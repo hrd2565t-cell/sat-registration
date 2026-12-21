@@ -1248,9 +1248,25 @@ export function getTraineePassport(identifier: string, trainees: HistoricalTrain
 
   if (records.length === 0) return undefined;
 
-  // Primary profile is the most recent record
+  // Primary profile is the most recent record, consolidated with non-empty fields from older records
   const sorted = [...records].sort((a, b) => b.yearBE - a.yearBE);
-  const primary = sorted[0];
+  const latest = sorted[0];
+  const primary: HistoricalTrainee = {
+    ...latest,
+    phone:
+      sorted.find((r) => Boolean(r.phone && r.phone.trim()))?.phone ||
+      latest.phone,
+    email:
+      sorted.find((r) => Boolean(r.email && r.email.trim()))?.email ||
+      latest.email,
+    affiliation:
+      sorted.find((r) => Boolean(r.affiliation && r.affiliation.trim()))
+        ?.affiliation || latest.affiliation,
+    affiliationGroup:
+      sorted.find((r) =>
+        Boolean(r.affiliationGroup && r.affiliationGroup.trim())
+      )?.affiliationGroup || latest.affiliationGroup,
+  };
 
   // Consolidate unique duties across all course certifications
   const allDutiesMap = new Map<string, DutyRecord>();

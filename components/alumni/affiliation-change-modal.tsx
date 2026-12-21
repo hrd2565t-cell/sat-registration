@@ -23,6 +23,8 @@ interface TargetTraineeAffiliationInfo {
   courseTitle: string;
   latestYearBE?: number;
   totalCoursesCount?: number;
+  maskedPhone?: string;
+  maskedEmail?: string;
 }
 
 interface AffiliationChangeModalProps {
@@ -415,7 +417,24 @@ export function AffiliationChangeModal({
                     <p className="text-xs text-gray-600 mt-0.5">
                       📍 สังกัดเดิม: {trainee.affiliation || "-"}
                     </p>
-                    <p className="text-[11px] text-gray-500 mt-0.5">
+                    {(trainee.maskedPhone || trainee.maskedEmail) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-gray-600">
+                        {trainee.maskedPhone && (
+                          <span>
+                            📞 เบอร์เดิม: <strong className="font-mono">{trainee.maskedPhone}</strong>
+                          </span>
+                        )}
+                        {trainee.maskedEmail && (
+                          <span>
+                            ✉️ อีเมลเดิม: <strong className="font-mono">{trainee.maskedEmail}</strong>
+                          </span>
+                        )}
+                        <span className="rounded bg-emerald-100/80 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-800">
+                          ซ่อนบางส่วนตาม PDPA
+                        </span>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-gray-500 mt-1">
                       🎓 ประวัติการอบรมทั้งหมด {trainee.totalCoursesCount || 1} หลักสูตร
                     </p>
                   </div>
@@ -491,7 +510,25 @@ export function AffiliationChangeModal({
                     />
                   </>
                 )}
-                <p className="mt-1 text-[10.5px] text-gray-500">
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-gray-500">
+                  <span>
+                    สังกัดเดิมในระบบ: <strong className="text-gray-700">{trainee.affiliation || "-"}</strong>
+                  </span>
+                  {hasAffiliationChanged && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewAffiliationGroup(initialGroup);
+                        setNewAffiliation(trainee.affiliation || "");
+                        if (errorMsg) setErrorMsg("");
+                      }}
+                      className="font-bold text-[#16265E] hover:underline cursor-pointer"
+                    >
+                      ↺ คืนค่าสังกัดเดิม
+                    </button>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[10.5px] text-gray-400">
                   {fieldMeta.helper}
                 </p>
               </div>

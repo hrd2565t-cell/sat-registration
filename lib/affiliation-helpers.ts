@@ -223,3 +223,40 @@ export function buildAffiliationChangeAuditNote(
   if (parts.length === 0) return null;
   return `แก้ไขข้อมูลผู้สมัคร: ${parts.join(" · ")}`;
 }
+
+/**
+ * ปิดบังเบอร์โทรศัพท์บางส่วนเพื่อความปลอดภัยตาม PDPA สำหรับแสดงบนหน้าสาธารณะ
+ */
+export function maskPhoneForPublicDisplay(
+  rawPhone: string | null | undefined
+): string {
+  const raw = String(rawPhone ?? "").trim();
+  if (!raw) return "";
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length === 10) {
+    return `${digits.slice(0, 3)}-XXX-${digits.slice(6)}`;
+  }
+  if (digits.length === 9) {
+    return `${digits.slice(0, 2)}-XXX-${digits.slice(5)}`;
+  }
+  return raw.length > 5 ? `${raw.slice(0, 3)}***${raw.slice(-2)}` : raw;
+}
+
+/**
+ * ปิดบังอีเมลบางส่วนเพื่อความปลอดภัยตาม PDPA สำหรับแสดงบนหน้าสาธารณะ
+ */
+export function maskEmailForPublicDisplay(
+  rawEmail: string | null | undefined
+): string {
+  const raw = String(rawEmail ?? "").trim();
+  const atIndex = raw.indexOf("@");
+  if (atIndex <= 0) return "";
+  const local = raw.slice(0, atIndex);
+  const domain = raw.slice(atIndex + 1);
+  if (!domain) return "";
+  if (local.length <= 2) {
+    return `${local[0]}***@${domain}`;
+  }
+  return `${local.slice(0, 2)}***@${domain}`;
+}
+

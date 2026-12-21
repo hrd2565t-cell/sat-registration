@@ -12,6 +12,10 @@ import {
 import { loginAdmin } from "@/lib/admin-auth";
 import { ClaimProfileModal } from "@/components/alumni/claim-profile-modal";
 import { AffiliationChangeModal } from "@/components/alumni/affiliation-change-modal";
+import {
+  maskEmailForPublicDisplay,
+  maskPhoneForPublicDisplay,
+} from "@/lib/affiliation-helpers";
 
 function formatMaskedPhone(rawPhone: string | undefined, isAdmin: boolean): string {
   if (!rawPhone) return "";
@@ -924,6 +928,8 @@ export function PersonnelPassportModal({
             courseTitle: primary.courseTitle,
             latestYearBE: primary.yearBE,
             totalCoursesCount: records.length,
+            maskedPhone: maskPhoneForPublicDisplay(primary.phone),
+            maskedEmail: maskEmailForPublicDisplay(primary.email),
           }}
           onClose={() => setIsAffiliationChangeOpen(false)}
           onSuccess={(claimId) => {
