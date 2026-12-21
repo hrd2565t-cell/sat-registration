@@ -172,10 +172,11 @@ export function ExecutiveBriefingPrintModal({
               <div className="flex items-center gap-3.5">
                 <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-blue-900/10 bg-slate-50 p-1 shadow-2xs">
                   <Image
-                    src="/sat-logo.png"
+                    src="/assets/logo-sat-header.png"
                     alt="ตราสัญลักษณ์ กกท."
                     width={64}
                     height={64}
+                    unoptimized
                     className="h-full w-full object-contain"
                   />
                 </div>

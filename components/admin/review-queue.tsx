@@ -9,6 +9,11 @@ import { SearchInput } from "@/components/ui/search-input";
 import { Select } from "@/components/ui/select";
 import { getCourseKeyword, sortCoursesChronologically } from "@/lib/courses";
 import { useCourses } from "@/lib/courses-store";
+import { useAlumniStore } from "@/lib/alumni-store";
+import {
+  buildAlumniLookupIndex,
+  classifyApplicantAgainstAlumni,
+} from "@/lib/alumni-dedup";
 import { auditApplicantDocuments } from "@/lib/document-checklist";
 import { getDocumentFromStorage } from "@/lib/document-storage";
 import { resolveSupabaseDocumentUrl } from "@/lib/supabase/sync";
@@ -217,6 +222,8 @@ function ArrowIcon() {
 export function ReviewQueue() {
   const { applications } = useApplications();
   const { courses } = useCourses();
+  const { trainees } = useAlumniStore();
+  const alumniIndex = useMemo(() => buildAlumniLookupIndex(trainees), [trainees]);
   const [search, setSearch] = useState("");
   const [course, setCourse] = useState("");
   const [aiFilter, setAiFilter] = useState<AiFilterType>("all");
@@ -296,6 +303,17 @@ export function ReviewQueue() {
     safePage * PAGE_SIZE
   );
 
+  const reviewCohortCounts = useMemo(() => {
+    let newCount = 0;
+    let returningCount = 0;
+    for (const item of filtered) {
+      const m = classifyApplicantAgainstAlumni(item, alumniIndex);
+      if (m.status === "new") newCount++;
+      else returningCount++;
+    }
+    return { newCount, returningCount };
+  }, [filtered, alumniIndex]);
+
   const handleExportExcel = () => {
     const selectedCourseObj = courses.find((c) => c.id === Number(course));
     exportApplicantsToExcel(filtered, {
@@ -341,6 +359,9 @@ export function ReviewQueue() {
                 </svg>
                 <span>Export Excel ({filtered.length})</span>
               </button>
+              <span className="inline-flex h-8 items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 text-[10.5px] font-semibold text-emerald-800">
+                🌱 หน้าใหม่ {reviewCohortCounts.newCount} · 🔄 ศิษย์เก่า {reviewCohortCounts.returningCount}
+              </span>
               <span className="inline-flex h-8 items-center rounded-full border border-[#bfd3eb] bg-white px-3 text-[11px] font-semibold text-[#1e3a8a]">
                 รอตรวจ {pending.length} รายการ
               </span>
@@ -524,6 +545,34 @@ export function ReviewQueue() {
                       <span className="inline-flex items-center rounded bg-[#eff6ff] px-2 py-0.5 text-[10.5px] font-bold text-[#1e3a8a]">
                         {item.ref}
                       </span>
+                      {(() => {
+                        const match = classifyApplicantAgainstAlumni(item, alumniIndex);
+                        if (match.status === "returning") {
+                          return (
+                            <span
+                              title={`พบประวัติศิษย์เก่าจากเลขบัตร 13 หลัก (ปีแรก พ.ศ. ${match.firstYearBE}: ${match.courses.join(", ")})`}
+                              className="inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-bold text-indigo-800"
+                            >
+                              🔄 ศิษย์เก่า ({match.courseCount} หลักสูตร)
+                            </span>
+                          );
+                        }
+                        if (match.status === "returning_by_name") {
+                          return (
+                            <span
+                              title={`พบชื่อตรงกับศิษย์เก่า (ยังไม่เชื่อมเลขบัตร · ปีแรก พ.ศ. ${match.firstYearBE})`}
+                              className="inline-flex items-center rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800"
+                            >
+                              🔄 ศิษย์เก่า (ชื่อตรง · {match.courseCount})
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="inline-flex items-center rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                            🌱 บุคลากรหน้าใหม่
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     {/* Affiliation & Position */}

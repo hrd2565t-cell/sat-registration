@@ -879,6 +879,159 @@ export function updatePersonProfile(
   return updatedCount;
 }
 
+/**
+ * Safely merges duplicate alumni records under a single personnelId and consolidated profile
+ * WITHOUT deleting any historical course enrollment or duty record.
+ */
+export async function mergeAlumniPersons(
+  primaryRecordIds: string[],
+  duplicateRecordIds: string[]
+): Promise<{
+  ok: boolean;
+  mergedCount: number;
+  totalRecords: number;
+  personnelId?: string;
+  error?: string;
+}> {
+  const primarySet = new Set(primaryRecordIds.filter(Boolean));
+  const duplicateSet = new Set(
+    duplicateRecordIds.filter((id) => id && !primarySet.has(id))
+  );
+
+  if (primarySet.size === 0 || duplicateSet.size === 0) {
+    return {
+      ok: false,
+      mergedCount: 0,
+      totalRecords: 0,
+      error: "ไม่พบรายการประวัติที่ต้องการรวม",
+    };
+  }
+
+  const primaryRecs = state.trainees
+    .filter((t) => primarySet.has(t.id))
+    .sort((a, b) => b.yearBE - a.yearBE);
+  const dupRecs = state.trainees
+    .filter((t) => duplicateSet.has(t.id))
+    .sort((a, b) => b.yearBE - a.yearBE);
+
+  if (primaryRecs.length === 0 || dupRecs.length === 0) {
+    return {
+      ok: false,
+      mergedCount: 0,
+      totalRecords: 0,
+      error: "ไม่พบข้อมูลบุคลากรในระบบ (อาจถูกรวมหรือแก้ไขไปแล้ว)",
+    };
+  }
+
+  const base = primaryRecs[0];
+  const allCombined = [...primaryRecs, ...dupRecs];
+  const targetPersonnelId =
+    primaryRecs.find((r) => Boolean(r.personnelId && r.personnelId.trim()))
+      ?.personnelId?.trim() ||
+    dupRecs.find((r) => Boolean(r.personnelId && r.personnelId.trim()))
+      ?.personnelId?.trim() ||
+    `USR-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+
+  const idCardRec = allCombined.find(
+    (r) => String(r.idCard || "").replace(/\D/g, "").length === 13
+  );
+  const targetIdCard = idCardRec
+    ? String(idCardRec.idCard).replace(/\D/g, "")
+    : undefined;
+  const targetPhone = allCombined.find((r) => Boolean(r.phone && r.phone.trim()))
+    ?.phone?.trim();
+  const targetEmail = allCombined.find((r) => Boolean(r.email && r.email.trim()))
+    ?.email?.trim();
+  const targetAffGroup =
+    primaryRecs.find((r) => Boolean(r.affiliationGroup && r.affiliationGroup.trim()))
+      ?.affiliationGroup?.trim() || "หน่วยงานภายนอก";
+  const targetAff =
+    primaryRecs.find((r) => Boolean(r.affiliation && r.affiliation.trim()))
+      ?.affiliation?.trim() || targetAffGroup;
+
+  const targetProfile = {
+    personnelId: targetPersonnelId,
+    idCard: targetIdCard,
+    name: base.name,
+    prefix: base.prefix,
+    firstName: base.firstName,
+    lastName: base.lastName,
+    phone: targetPhone,
+    email: targetEmail,
+    affiliationGroup: targetAffGroup,
+    affiliation: targetAff,
+  };
+
+  if (isSupabaseConfigured()) {
+    try {
+      const res = await fetch("/api/admin/merge-alumni", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          primaryRecordIds: Array.from(primarySet),
+          duplicateRecordIds: Array.from(duplicateSet),
+          targetProfile,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        return {
+          ok: false,
+          mergedCount: 0,
+          totalRecords: 0,
+          error: data.error || "ไม่สามารถรวมข้อมูลบนเซิร์ฟเวอร์ได้",
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        mergedCount: 0,
+        totalRecords: 0,
+        error: "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อรวมข้อมูลได้",
+      };
+    }
+  }
+
+  const combinedSet = new Set([...primarySet, ...duplicateSet]);
+  const now = new Date().toISOString();
+  const nextList = state.trainees.map((t) => {
+    if (!combinedSet.has(t.id)) return t;
+    return {
+      ...t,
+      personnelId: targetProfile.personnelId,
+      name: targetProfile.name,
+      prefix: targetProfile.prefix ?? t.prefix,
+      firstName: targetProfile.firstName ?? t.firstName,
+      lastName: targetProfile.lastName ?? t.lastName,
+      idCard: targetProfile.idCard || t.idCard,
+      phone: targetProfile.phone || t.phone,
+      email: targetProfile.email || t.email,
+      affiliationGroup: targetProfile.affiliationGroup,
+      affiliation: targetProfile.affiliation,
+      sportsType: targetProfile.affiliation,
+      updatedAt: now,
+    };
+  });
+
+  state = {
+    trainees: nextList,
+    revision: state.revision + 1,
+  };
+  persist();
+  emit();
+
+  return {
+    ok: true,
+    mergedCount: duplicateSet.size,
+    totalRecords: combinedSet.size,
+    personnelId: targetProfile.personnelId,
+  };
+}
+
 export interface BatchIdCardMatch {
   name: string;
   idCard: string;

@@ -5,6 +5,11 @@ import { useMemo, useState } from "react";
 import { statusLabel } from "@/lib/admin-data";
 import { getCourseKeyword, sortCoursesChronologically } from "@/lib/courses";
 import { useCourses } from "@/lib/courses-store";
+import { useAlumniStore } from "@/lib/alumni-store";
+import {
+  buildAlumniLookupIndex,
+  classifyApplicantAgainstAlumni,
+} from "@/lib/alumni-dedup";
 import { auditApplicantDocuments } from "@/lib/document-checklist";
 import {
   formatApplicantTotalFileSize,
@@ -152,6 +157,9 @@ export function ApplicantsTable({
 }: ApplicantsTableProps) {
   const { applications } = useApplications();
   const { courses } = useCourses();
+  const { trainees } = useAlumniStore();
+  const [cohortFilter, setCohortFilter] = useState<"all" | "new" | "returning">("all");
+  const alumniIndex = useMemo(() => buildAlumniLookupIndex(trainees), [trainees]);
   const [search, setSearch] = useState("");
   const [courseFilter, setCourseFilter] = useState(initialCourse);
   const [statusFilter, setStatusFilter] = useState(initialStatus);
@@ -205,7 +213,7 @@ export function ApplicantsTable({
     [applications, courseFilter]
   );
 
-  const filteredRows = useMemo(() => {
+  const baseFilteredRows = useMemo(() => {
     const query = search.trim().toLowerCase();
 
     return rows.filter((row) => {
@@ -226,6 +234,25 @@ export function ApplicantsTable({
       return matchesCourse && matchesStatus && matchesQuery;
     });
   }, [courseFilter, courses, rows, search, statusFilter]);
+
+  const cohortCounts = useMemo(() => {
+    let newCount = 0;
+    let returningCount = 0;
+    for (const r of baseFilteredRows) {
+      const m = classifyApplicantAgainstAlumni(r, alumniIndex);
+      if (m.status === "new") newCount++;
+      else returningCount++;
+    }
+    return { newCount, returningCount };
+  }, [baseFilteredRows, alumniIndex]);
+
+  const filteredRows = useMemo(() => {
+    if (cohortFilter === "all") return baseFilteredRows;
+    return baseFilteredRows.filter((row) => {
+      const m = classifyApplicantAgainstAlumni(row, alumniIndex);
+      return cohortFilter === "new" ? m.status === "new" : m.status !== "new";
+    });
+  }, [baseFilteredRows, cohortFilter, alumniIndex]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -425,6 +452,38 @@ export function ApplicantsTable({
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setCohortFilter((prev) => (prev === "new" ? "all" : "new"));
+                  setPage(1);
+                }}
+                className={`inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-[5px] border px-2 text-[11px] font-semibold transition cursor-pointer sm:h-[30px] sm:text-[10.5px] ${
+                  cohortFilter === "new"
+                    ? "border-emerald-600 bg-emerald-600 text-white"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                }`}
+                title="กรองเฉพาะผู้สมัครหน้าใหม่ (ยังไม่เคยมีประวัติในทำเนียบ)"
+              >
+                <span>🌱 หน้าใหม่ {cohortCounts.newCount}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCohortFilter((prev) =>
+                    prev === "returning" ? "all" : "returning"
+                  );
+                  setPage(1);
+                }}
+                className={`inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-[5px] border px-2 text-[11px] font-semibold transition cursor-pointer sm:h-[30px] sm:text-[10.5px] ${
+                  cohortFilter === "returning"
+                    ? "border-indigo-600 bg-indigo-600 text-white"
+                    : "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+                }`}
+                title="กรองเฉพาะศิษย์เก่าที่เคยอบรมกับ กกท. มาแล้ว"
+              >
+                <span>🔄 ศิษย์เก่า {cohortCounts.returningCount}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowTransferModal(true)}
                 className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[5px] bg-[#0f766e] px-3 text-[12px] font-semibold text-white shadow-xs transition hover:bg-[#115e59] active:scale-[0.98] sm:h-[30px] sm:text-[11px] cursor-pointer"
                 title="โอนรายชื่อผู้ผ่านการคัดเลือก (ตัวจริง) เข้าฐานทำเนียบบุคลากร (/alumni) ในคลิกเดียว"
@@ -496,12 +555,42 @@ export function ApplicantsTable({
                   </span>
                 </td>
                 <td className="py-1 pl-1.5 pr-1 leading-[1.3]">
-                  <Link
-                    href={`/admin/applicants/${row.ref}`}
-                    className="font-medium text-[#111827] underline-offset-2 hover:text-[#1d4ed8] hover:underline"
-                  >
-                    {row.name}
-                  </Link>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Link
+                      href={`/admin/applicants/${row.ref}`}
+                      className="font-medium text-[#111827] underline-offset-2 hover:text-[#1d4ed8] hover:underline"
+                    >
+                      {row.name}
+                    </Link>
+                    {(() => {
+                      const match = classifyApplicantAgainstAlumni(row, alumniIndex);
+                      if (match.status === "returning") {
+                        return (
+                          <span
+                            title={`พบประวัติศิษย์เก่าจากเลขบัตร 13 หลัก (ปีแรก พ.ศ. ${match.firstYearBE}: ${match.courses.join(", ")})`}
+                            className="inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-1 py-0.2 text-[8px] font-bold text-indigo-800"
+                          >
+                            🔄 ศิษย์เก่า ({match.courseCount})
+                          </span>
+                        );
+                      }
+                      if (match.status === "returning_by_name") {
+                        return (
+                          <span
+                            title={`พบชื่อตรงกับศิษย์เก่า (ยังไม่เชื่อมเลขบัตร · ปีแรก พ.ศ. ${match.firstYearBE})`}
+                            className="inline-flex items-center rounded bg-amber-50 border border-amber-200 px-1 py-0.2 text-[8px] font-bold text-amber-800"
+                          >
+                            🔄 ชื่อตรง ({match.courseCount})
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="inline-flex items-center rounded bg-emerald-50 border border-emerald-200 px-1 py-0.2 text-[8px] font-bold text-emerald-800">
+                          🌱 หน้าใหม่
+                        </span>
+                      );
+                    })()}
+                  </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1">
                     <span className="font-mono text-[8.5px] text-[#475569]">
                       {row.idCard.replace(/(\d{1})(\d{4})(\d{5})(\d{2})(\d{1})/, "$1-$2-$3-$4-$5")}
@@ -652,12 +741,36 @@ export function ApplicantsTable({
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <Link
-                  href={`/admin/applicants/${row.ref}`}
-                  className="block truncate text-[13px] font-semibold text-[#111827]"
-                >
-                  {row.name}
-                </Link>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Link
+                    href={`/admin/applicants/${row.ref}`}
+                    className="truncate text-[13px] font-semibold text-[#111827]"
+                  >
+                    {row.name}
+                  </Link>
+                  {(() => {
+                    const match = classifyApplicantAgainstAlumni(row, alumniIndex);
+                    if (match.status === "returning") {
+                      return (
+                        <span className="inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-800">
+                          🔄 ศิษย์เก่า ({match.courseCount})
+                        </span>
+                      );
+                    }
+                    if (match.status === "returning_by_name") {
+                      return (
+                        <span className="inline-flex items-center rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800">
+                          🔄 ชื่อตรง ({match.courseCount})
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="inline-flex items-center rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-800">
+                        🌱 หน้าใหม่
+                      </span>
+                    );
+                  })()}
+                </div>
                 <p className="mt-0.5 text-[10px] text-[#6b7280]">
                   {row.ref} · {formatThaiDate(row.submittedAt)}
                 </p>

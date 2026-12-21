@@ -998,9 +998,10 @@ export function BudgetAnalyticsTab({ courses, applications }: BudgetAnalyticsTab
                 <div className="flex items-center gap-4">
                   <div className="relative h-14 w-14 shrink-0">
                     <Image
-                      src="/assets/sat-logo.png"
+                      src="/assets/logo-sat-header.png"
                       alt="กกท. การกีฬาแห่งประเทศไทย"
                       fill
+                      unoptimized
                       className="object-contain"
                     />
                   </div>

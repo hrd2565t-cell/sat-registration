@@ -1,17 +1,26 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
+import * as XLSX from "xlsx";
 import type { HistoricalTrainee } from "@/lib/alumni-store";
 import {
   runDataCleansing,
   resetAlumniData,
   groupTraineesByPerson,
   detectAffiliationDiscrepancies,
+  mergeAlumniPersons,
+  updatePersonProfile,
   AFFILIATION_GROUPS,
   syncAllAlumniToCloud,
   refreshAlumniFromCloud,
   isCloudConfigured,
 } from "@/lib/alumni-store";
+import {
+  detectDuplicateAlumniPairs,
+  findMissingIdAlumniByYear,
+  type DuplicatePersonCandidate,
+} from "@/lib/alumni-dedup";
+import { formatThaiIdCard, isValidThaiIdCard } from "@/lib/validation";
 import { parseThaiFullName } from "@/lib/smart-name-engine";
 
 interface DataCleansingModalProps {
@@ -28,8 +37,31 @@ export function DataCleansingModal({ trainees, onClose, onRefresh }: DataCleansi
     fixedNameCount: number;
     fixedGroupCount: number;
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<"affiliationDiff" | "summary" | "prefixEvolved" | "groupStats" | "cloudSync">("affiliationDiff");
+  const [activeTab, setActiveTab] = useState<
+    | "affiliationDiff"
+    | "duplicates"
+    | "missingId"
+    | "summary"
+    | "prefixEvolved"
+    | "groupStats"
+    | "cloudSync"
+  >("affiliationDiff");
   const [confirmReset, setConfirmReset] = useState(false);
+
+  // Duplicate Detector & Safe Merge State
+  const [dupFilter, setDupFilter] = useState<"all" | "high" | "medium" | "low">("all");
+  const [dismissedPairIds, setDismissedPairIds] = useState<Set<string>>(() => new Set());
+  const [swappedPairIds, setSwappedPairIds] = useState<Set<string>>(() => new Set());
+  const [mergingPairId, setMergingPairId] = useState<string | null>(null);
+  const mergingRef = useRef(false);
+  const [mergeToast, setMergeToast] = useState<string | null>(null);
+
+  // Missing 13-digit ID Tracker State
+  const [missingYearFilter, setMissingYearFilter] = useState<string>("all");
+  const [missingSearch, setMissingSearch] = useState("");
+  const [inlineIdInputs, setInlineIdInputs] = useState<Record<string, string>>({});
+  const [inlineIdErrors, setInlineIdErrors] = useState<Record<string, string>>({});
+  const [inlineIdSaved, setInlineIdSaved] = useState<string | null>(null);
 
   // Cloud Sync State
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
@@ -75,6 +107,172 @@ export function DataCleansingModal({ trainees, onClose, onRefresh }: DataCleansi
 
   // Audit: Detect affiliation discrepancies (e.g. สมาคมกีฬาจังหวัด marked as หน่วยงานภายนอก)
   const discrepancies = useMemo(() => detectAffiliationDiscrepancies(trainees), [trainees]);
+
+  // Audit: Detect duplicate person candidates
+  const allDuplicatePairs = useMemo(
+    () => detectDuplicateAlumniPairs(trainees),
+    [trainees]
+  );
+  const visibleDuplicatePairs = useMemo(() => {
+    return allDuplicatePairs.filter((p) => {
+      if (dismissedPairIds.has(p.pairId)) return false;
+      if (dupFilter !== "all" && p.confidence !== dupFilter) return false;
+      return true;
+    });
+  }, [allDuplicatePairs, dismissedPairIds, dupFilter]);
+  const activeDuplicateCount = useMemo(
+    () => allDuplicatePairs.filter((p) => !dismissedPairIds.has(p.pairId)).length,
+    [allDuplicatePairs, dismissedPairIds]
+  );
+
+  // Audit: Missing 13-digit citizen IDs ordered newest year first
+  const missingIdList = useMemo(
+    () => findMissingIdAlumniByYear(trainees),
+    [trainees]
+  );
+  const missingIdYears = useMemo(() => {
+    return Array.from(new Set(missingIdList.map((e) => e.latestYearBE))).sort(
+      (a, b) => b - a
+    );
+  }, [missingIdList]);
+  const filteredMissingIdList = useMemo(() => {
+    const q = missingSearch.trim().toLowerCase();
+    return missingIdList.filter((e) => {
+      if (
+        missingYearFilter !== "all" &&
+        String(e.latestYearBE) !== missingYearFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        e.name.toLowerCase().includes(q) ||
+        e.affiliation.toLowerCase().includes(q) ||
+        e.affiliationGroup.toLowerCase().includes(q) ||
+        e.personnelId.toLowerCase().includes(q) ||
+        e.courses.some((c) => c.toLowerCase().includes(q))
+      );
+    });
+  }, [missingIdList, missingYearFilter, missingSearch]);
+
+  const showMergeToast = (msg: string) => {
+    setMergeToast(msg);
+    window.setTimeout(() => setMergeToast(null), 4500);
+  };
+
+  const handleToggleSwapPair = (pairId: string) => {
+    setSwappedPairIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(pairId)) next.delete(pairId);
+      else next.add(pairId);
+      return next;
+    });
+  };
+
+  const handleMergePair = async (pair: DuplicatePersonCandidate) => {
+    if (mergingRef.current) return;
+    const isSwapped = swappedPairIds.has(pair.pairId);
+    const keepCluster = isSwapped ? pair.duplicate : pair.primary;
+    const mergeCluster = isSwapped ? pair.primary : pair.duplicate;
+
+    const confirmed = window.confirm(
+      `ยืนยันการรวมโปรไฟล์ "${mergeCluster.name}" (${mergeCluster.totalCourses} หลักสูตร) เข้าสู่โปรไฟล์หลัก "${keepCluster.name}" (${keepCluster.totalCourses} หลักสูตร) ใช่หรือไม่?\n\n• ระบบจะไม่ลบประวัติการอบรมหรือการปฏิบัติหน้าที่ใดๆ\n• รวมทุกหลักสูตรไว้ใต้รหัสบุคลากรเดียว (${keepCluster.personnelId || mergeCluster.personnelId || "สร้างให้อัตโนมัติ"})`
+    );
+    if (!confirmed) return;
+
+    mergingRef.current = true;
+    setMergingPairId(pair.pairId);
+    try {
+      const res = await mergeAlumniPersons(
+        keepCluster.recordIds,
+        mergeCluster.recordIds
+      );
+      if (!res.ok) {
+        alert(res.error || "ไม่สามารถรวมโปรไฟล์ได้");
+        return;
+      }
+      showMergeToast(
+        `✓ รวมโปรไฟล์สำเร็จแล้ว! รวมประวัติทั้งหมด ${res.totalRecords} หลักสูตรไว้ใต้รหัส ${res.personnelId || "-"}`
+      );
+      if (onRefresh) onRefresh();
+    } finally {
+      mergingRef.current = false;
+      setMergingPairId(null);
+    }
+  };
+
+  const handleExportMissingIdTemplate = () => {
+    const rows = filteredMissingIdList.map((e, idx) => ({
+      ลำดับ: idx + 1,
+      รหัสบุคลากร: e.personnelId || "",
+      "ชื่อ-นามสกุล": e.name,
+      กลุ่มหน่วยงาน: e.affiliationGroup,
+      "สมาคม/สังกัด": e.affiliation,
+      "ปีล่าสุด (พ.ศ.)": e.latestYearBE,
+      หลักสูตรที่อบรม: e.courses.join(", "),
+      "เลขประจำตัวประชาชน 13 หลัก": "",
+      "เบอร์โทรศัพท์ (ถ้ามี)": "",
+    }));
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    XLSX.utils.book_append_sheet(wb, ws, "รอเติมเลข13หลัก");
+    const yearTag = missingYearFilter === "all" ? "ทุกปี" : `ปี_${missingYearFilter}`;
+    XLSX.writeFile(
+      wb,
+      `SAT_Missing_ID_Template_${yearTag}_${new Date().toISOString().slice(0, 10)}.xlsx`
+    );
+  };
+
+  const handleSaveInlineId = (
+    personKey: string,
+    personnelId: string,
+    name: string
+  ) => {
+    const raw = inlineIdInputs[personKey] || "";
+    const cleanId = raw.replace(/\D/g, "");
+    if (cleanId.length !== 13 || !isValidThaiIdCard(cleanId)) {
+      setInlineIdErrors((prev) => ({
+        ...prev,
+        [personKey]: "เลข 13 หลักไม่ถูกต้องตามหลักทะเบียนราษฎร์",
+      }));
+      return;
+    }
+
+    const collision = trainees.find((t) => {
+      const existingDigits = String(t.idCard || "").replace(/\D/g, "");
+      if (existingDigits !== cleanId) return false;
+      if (personnelId && t.personnelId === personnelId) return false;
+      return true;
+    });
+    if (collision) {
+      setInlineIdErrors((prev) => ({
+        ...prev,
+        [personKey]: `เลขบัตรนี้ถูกผูกกับ "${collision.name}" แล้ว กรุณาใช้แท็บ "บุคลากรซ้ำ & รวมโปรไฟล์" แทน`,
+      }));
+      return;
+    }
+
+    const targetId = personnelId || personKey;
+    const count = updatePersonProfile(targetId, {
+      idCard: cleanId,
+      isVerified: true,
+    });
+    setInlineIdErrors((prev) => {
+      const next = { ...prev };
+      delete next[personKey];
+      return next;
+    });
+    setInlineIdInputs((prev) => {
+      const next = { ...prev };
+      delete next[personKey];
+      return next;
+    });
+    setInlineIdSaved(
+      `✓ บันทึกเลขบัตรให้ "${name}" สำเร็จแล้ว (อัปเดต ${count} หลักสูตร)`
+    );
+    window.setTimeout(() => setInlineIdSaved(null), 4000);
+    if (onRefresh) onRefresh();
+  };
 
   // Audit: Count people with multiple courses where prefix evolved (e.g. น.ส. -> นาง, นาย -> ดร.)
   const prefixEvolvedList = useMemo(() => {
@@ -351,6 +549,38 @@ export function DataCleansingModal({ trainees, onClose, onRefresh }: DataCleansi
               </button>
               <button
                 type="button"
+                onClick={() => setActiveTab("duplicates")}
+                className={`pb-2.5 px-3 font-bold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === "duplicates"
+                    ? "border-[#16265E] text-[#16265E]"
+                    : "border-transparent text-gray-500 hover:text-gray-800"
+                }`}
+              >
+                <span>🧬 บุคลากรซ้ำ &amp; รวมโปรไฟล์</span>
+                <span className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                  activeDuplicateCount > 0 ? "bg-rose-100 text-rose-800 border border-rose-200" : "bg-emerald-100 text-emerald-800"
+                }`}>
+                  {activeDuplicateCount}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("missingId")}
+                className={`pb-2.5 px-3 font-bold border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === "missingId"
+                    ? "border-[#16265E] text-[#16265E]"
+                    : "border-transparent text-gray-500 hover:text-gray-800"
+                }`}
+              >
+                <span>🪪 รอเติมเลข 13 หลัก</span>
+                <span className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                  missingIdList.length > 0 ? "bg-amber-100 text-amber-900 border border-amber-300" : "bg-emerald-100 text-emerald-800"
+                }`}>
+                  {missingIdList.length}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab("summary")}
                 className={`pb-2.5 px-3 font-bold border-b-2 transition-colors cursor-pointer ${
                   activeTab === "summary"
@@ -402,6 +632,306 @@ export function DataCleansingModal({ trainees, onClose, onRefresh }: DataCleansi
                 </span>
               </button>
             </div>
+
+            {/* Tab: Duplicate Person Detector & Safe 1-Click Merge */}
+            {activeTab === "duplicates" && (
+              <div className="mt-4 space-y-3">
+                {mergeToast && (
+                  <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-900">
+                    {mergeToast}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 text-xs">
+                  <div>
+                    <p className="font-bold text-indigo-950">
+                      ตรวจพบบุคลากรที่อาจซ้ำซ้อน {activeDuplicateCount} คู่
+                    </p>
+                    <p className="text-[11px] text-indigo-800">
+                      การรวมโปรไฟล์จะ<strong>ไม่ลบประวัติการอบรมหรือการปฏิบัติหน้าที่ทิ้ง</strong> เพียงรวมทุกหลักสูตรไว้ใต้รหัสบุคลากรเดียว
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: "all", label: "ทั้งหมด" },
+                        { id: "high", label: "ความมั่นใจสูง" },
+                        { id: "medium", label: "ชื่อคล้ายกัน" },
+                        { id: "low", label: "อาจเปลี่ยนนามสกุล" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setDupFilter(opt.id)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
+                          dupFilter === opt.id
+                            ? "bg-[#16265E] text-white"
+                            : "bg-white border border-gray-300 text-gray-700 hover:bg-gray-50"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {visibleDuplicatePairs.length === 0 ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-8 text-center text-xs text-emerald-800 font-bold">
+                    ✓ ไม่พบคู่บุคลากรที่ซ้ำซ้อนในตัวกรองนี้
+                  </div>
+                ) : (
+                  <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
+                    {visibleDuplicatePairs.slice(0, 60).map((pair) => {
+                      const isSwapped = swappedPairIds.has(pair.pairId);
+                      const keep = isSwapped ? pair.duplicate : pair.primary;
+                      const merge = isSwapped ? pair.primary : pair.duplicate;
+                      const badgeCls =
+                        pair.confidence === "high"
+                          ? "bg-rose-100 text-rose-800 border-rose-200"
+                          : pair.confidence === "medium"
+                            ? "bg-amber-100 text-amber-900 border-amber-200"
+                            : "bg-blue-100 text-blue-800 border-blue-200";
+                      const isMergingThis = mergingPairId === pair.pairId;
+                      return (
+                        <div
+                          key={pair.pairId}
+                          className="rounded-xl border border-gray-200 bg-white p-3.5 shadow-2xs space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold ${badgeCls}`}>
+                              {pair.confidence === "high"
+                                ? "ความมั่นใจสูง"
+                                : pair.confidence === "medium"
+                                  ? "ชื่อคล้ายกัน"
+                                  : "อาจเปลี่ยนนามสกุล"}{" "}
+                              · {pair.reason}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSwapPair(pair.pairId)}
+                                className="rounded-lg border border-gray-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
+                              >
+                                ⇄ สลับฝั่งหลัก
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDismissedPairIds((prev) => {
+                                    const next = new Set(prev);
+                                    next.add(pair.pairId);
+                                    return next;
+                                  })
+                                }
+                                className="rounded-lg border border-gray-200 bg-gray-50 px-2 py-1 text-[10.5px] font-semibold text-gray-500 hover:bg-gray-100 cursor-pointer"
+                              >
+                                ไม่ใช่คนเดียวกัน
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(mergingPairId)}
+                                onClick={() => void handleMergePair(pair)}
+                                className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1 text-[10.5px] font-bold text-white cursor-pointer disabled:opacity-50"
+                              >
+                                {isMergingThis ? "กำลังรวม..." : "🔗 รวมเป็นบุคคลเดียวกัน"}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                            <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-2.5 space-y-0.5">
+                              <span className="text-[10px] font-bold text-emerald-800">
+                                ★ โปรไฟล์หลัก (คงชื่อและสังกัดนี้ไว้)
+                              </span>
+                              <p className="font-bold text-gray-900">{keep.name}</p>
+                              <p className="text-[11px] text-gray-600">
+                                {keep.affiliationGroup} · {keep.affiliation}
+                              </p>
+                              <p className="text-[10.5px] text-gray-500 font-mono">
+                                รหัส: {keep.personnelId || "-"} · เลขบัตร:{" "}
+                                {keep.idCardDigits.length === 13
+                                  ? `ID-••••${keep.idCardDigits.slice(-4)}`
+                                  : "ยังไม่ผูก"}
+                                {keep.phoneDigits ? ` · โทร: ${keep.phoneDigits}` : ""}
+                              </p>
+                              <p className="text-[10.5px] text-emerald-900 font-semibold">
+                                {keep.totalCourses} หลักสูตร ({keep.minYearBE}–{keep.maxYearBE}): {keep.courses.join(", ")}
+                              </p>
+                            </div>
+
+                            <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-2.5 space-y-0.5">
+                              <span className="text-[10px] font-bold text-amber-800">
+                                → โปรไฟล์ที่ถูกนำมารวมเข้าหลัก (ไม่ลบประวัติ)
+                              </span>
+                              <p className="font-bold text-gray-900">{merge.name}</p>
+                              <p className="text-[11px] text-gray-600">
+                                {merge.affiliationGroup} · {merge.affiliation}
+                              </p>
+                              <p className="text-[10.5px] text-gray-500 font-mono">
+                                รหัส: {merge.personnelId || "-"} · เลขบัตร:{" "}
+                                {merge.idCardDigits.length === 13
+                                  ? `ID-••••${merge.idCardDigits.slice(-4)}`
+                                  : "ยังไม่ผูก"}
+                                {merge.phoneDigits ? ` · โทร: ${merge.phoneDigits}` : ""}
+                              </p>
+                              <p className="text-[10.5px] text-amber-900 font-semibold">
+                                {merge.totalCourses} หลักสูตร ({merge.minYearBE}–{merge.maxYearBE}): {merge.courses.join(", ")}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {visibleDuplicatePairs.length > 60 && (
+                      <p className="text-center text-[11px] text-gray-500 py-1">
+                        แสดง 60 คู่แรกจากทั้งหมด {visibleDuplicatePairs.length} คู่ — กรองด้วย &quot;ความมั่นใจสูง&quot; เพื่อจัดการคู่ที่ชัดเจนก่อน
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tab: Missing 13-digit ID Tracker & Quick Inline Fill */}
+            {activeTab === "missingId" && (
+              <div className="mt-4 space-y-3">
+                {inlineIdSaved && (
+                  <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-900">
+                    {inlineIdSaved}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-amber-200 bg-amber-50/50 p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={missingYearFilter}
+                      onChange={(e) => setMissingYearFilter(e.target.value)}
+                      className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-800 cursor-pointer"
+                    >
+                      <option value="all">
+                        ทุกปีงบประมาณ ({missingIdList.length} คน)
+                      </option>
+                      {missingIdYears.map((yr) => (
+                        <option key={yr} value={String(yr)}>
+                          ปีล่าสุด พ.ศ. {yr} (
+                          {missingIdList.filter((e) => e.latestYearBE === yr).length}{" "}
+                          คน)
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={missingSearch}
+                      onChange={(e) => setMissingSearch(e.target.value)}
+                      placeholder="ค้นหาชื่อ, สังกัด, หลักสูตร..."
+                      className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs w-52 focus:border-[#16265E] focus:outline-hidden"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExportMissingIdTemplate}
+                    disabled={filteredMissingIdList.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-800 cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    <span>📥</span>
+                    <span>ดาวน์โหลดเทมเพลต Excel ({filteredMissingIdList.length} คน)</span>
+                  </button>
+                </div>
+
+                {filteredMissingIdList.length === 0 ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-8 text-center text-xs font-bold text-emerald-800">
+                    ✓ บุคลากรทั้งหมดในเงื่อนไขนี้ผูกเลขประจำตัวประชาชน 13 หลักครบแล้ว
+                  </div>
+                ) : (
+                  <div className="max-h-[360px] overflow-auto rounded-xl border border-gray-200">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-[#16265E] text-white sticky top-0">
+                        <tr>
+                          <th className="py-2 px-3 font-bold">ชื่อ-นามสกุล</th>
+                          <th className="py-2 px-2.5 font-bold">สังกัด</th>
+                          <th className="py-2 px-2.5 text-center font-bold">ปีล่าสุด</th>
+                          <th className="py-2 px-3 font-bold min-w-[230px]">
+                            กรอกเลขบัตร 13 หลักด่วน
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 bg-white">
+                        {filteredMissingIdList.slice(0, 100).map((entry) => {
+                          const inputVal = inlineIdInputs[entry.personKey] || "";
+                          const err = inlineIdErrors[entry.personKey];
+                          return (
+                            <tr key={entry.personKey} className="hover:bg-blue-50/30">
+                              <td className="py-2 px-3">
+                                <p className="font-bold text-gray-900">{entry.name}</p>
+                                <p className="text-[10px] font-mono text-gray-400">
+                                  {entry.personnelId || entry.personKey} · {entry.coursesCount} หลักสูตร
+                                </p>
+                              </td>
+                              <td className="py-2 px-2.5 text-[11px] text-gray-700 max-w-[180px] truncate" title={entry.affiliation}>
+                                {entry.affiliation}
+                              </td>
+                              <td className="py-2 px-2.5 text-center font-mono text-[11px] font-semibold text-[#16265E]">
+                                {entry.latestYearBE}
+                              </td>
+                              <td className="py-2 px-3">
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={inputVal}
+                                    maxLength={17}
+                                    placeholder="X-XXXX-XXXXX-XX-X"
+                                    onChange={(e) => {
+                                      const digits = e.target.value
+                                        .replace(/\D/g, "")
+                                        .slice(0, 13);
+                                      setInlineIdInputs((prev) => ({
+                                        ...prev,
+                                        [entry.personKey]: formatThaiIdCard(digits),
+                                      }));
+                                      if (err) {
+                                        setInlineIdErrors((prev) => {
+                                          const next = { ...prev };
+                                          delete next[entry.personKey];
+                                          return next;
+                                        });
+                                      }
+                                    }}
+                                    className="w-36 rounded-lg border border-gray-300 px-2 py-1 text-[11px] font-mono focus:border-[#16265E] focus:outline-hidden"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleSaveInlineId(
+                                        entry.personKey,
+                                        entry.personnelId,
+                                        entry.name
+                                      )
+                                    }
+                                    className="rounded-lg bg-[#16265E] hover:bg-[#1e3a8a] px-2.5 py-1 text-[10.5px] font-bold text-white cursor-pointer"
+                                  >
+                                    บันทึก
+                                  </button>
+                                </div>
+                                {err && (
+                                  <p className="mt-1 text-[10px] font-semibold text-rose-600">
+                                    {err}
+                                  </p>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {filteredMissingIdList.length > 100 && (
+                      <p className="bg-gray-50 py-2 text-center text-[11px] text-gray-500 border-t border-gray-100">
+                        แสดง 100 รายการแรกจากทั้งหมด {filteredMissingIdList.length} คน — แนะนำให้กรองปีล่าสุดหรือดาวน์โหลดเทมเพลต Excel เติมยกชุด
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Tab: Affiliation Before & After Comparison */}
             {activeTab === "affiliationDiff" && (
