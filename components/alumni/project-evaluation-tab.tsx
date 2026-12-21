@@ -8,6 +8,7 @@ import {
   computeCourseAffiliationMatrix,
   computeAnnualCohortStats,
   computeYearCohortSummary,
+  buildAnnualNewTraineesDirectory,
   updateCourseCategory,
   saveCourseTarget,
   onStoreChange,
@@ -15,6 +16,7 @@ import {
   KNOWLEDGE_DIMENSIONS,
 } from "@/lib/alumni-store";
 import { loginAdmin } from "@/lib/admin-auth";
+import { AFFILIATION_GROUP_OPTIONS } from "@/lib/affiliation-helpers";
 import * as XLSX from "xlsx";
 import { MatrixReportPrintModal } from "./matrix-report-print-modal";
 import { AnnualCohortPrintModal } from "./annual-cohort-print-modal";
@@ -90,8 +92,18 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
 
   // Cohort Modal & Search State
   const [isCohortListModalOpen, setIsCohortListModalOpen] = useState<boolean>(false);
+  const [cohortModalYear, setCohortModalYear] = useState<number | "all">("all");
   const [cohortModalTab, setCohortModalTab] = useState<"new" | "returning">("new");
+  const [cohortGroupFilter, setCohortGroupFilter] = useState<string>("all");
   const [cohortSearchQuery, setCohortSearchQuery] = useState<string>("");
+
+  const openCohortModal = (year: number | "all", tab: "new" | "returning") => {
+    setCohortModalYear(year);
+    setCohortModalTab(tab);
+    setCohortGroupFilter("all");
+    setCohortSearchQuery("");
+    setIsCohortListModalOpen(true);
+  };
 
   // Scoped Print Modal States
   const [isMatrixPrintModalOpen, setIsMatrixPrintModalOpen] = useState<boolean>(false);
@@ -350,24 +362,61 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
     return computeAnnualCohortStats(trainees);
   }, [trainees]);
 
+  const annualNewTraineesDirectory = useMemo(() => {
+    return buildAnnualNewTraineesDirectory(trainees);
+  }, [trainees]);
+
+  const overallIdConfidence = useMemo(() => {
+    const totalCount = annualNewTraineesDirectory.length;
+    const verifiedCount = annualNewTraineesDirectory.filter(
+      (entry) => entry.hasVerifiedIdCard
+    ).length;
+    const percent =
+      totalCount > 0 ? Math.round((verifiedCount / totalCount) * 1000) / 10 : 0;
+    return { totalCount, verifiedCount, percent };
+  }, [annualNewTraineesDirectory]);
+
+  const currentFiscalYearBE = useMemo(() => {
+    const now = new Date();
+    return now.getMonth() + 1 >= 10
+      ? now.getFullYear() + 544
+      : now.getFullYear() + 543;
+  }, []);
+
+  const annualYearRangeLabel = useMemo(() => {
+    if (annualCohorts.length === 0) return "";
+    const years = annualCohorts.map((c) => c.yearBE);
+    const minYear = Math.min(...years);
+    const maxYear = Math.max(...years);
+    return minYear === maxYear ? `พ.ศ. ${minYear}` : `พ.ศ. ${minYear}–${maxYear}`;
+  }, [annualCohorts]);
+
+  const modalCohortSummary = useMemo(() => {
+    return computeYearCohortSummary(trainees, cohortModalYear);
+  }, [trainees, cohortModalYear]);
+
   const filteredCohortModalList = useMemo(() => {
     const list =
       cohortModalTab === "new"
-        ? currentCohortSummary.newPersonsList
-        : currentCohortSummary.returningPersonsList;
-    if (!cohortSearchQuery.trim()) return list;
-    const q = cohortSearchQuery.toLowerCase().trim();
-    return list.filter(
-      (p) =>
+        ? modalCohortSummary.newPersonsList
+        : modalCohortSummary.returningPersonsList;
+    return list.filter((p) => {
+      if (cohortGroupFilter !== "all" && p.affiliationGroup !== cohortGroupFilter) {
+        return false;
+      }
+      if (!cohortSearchQuery.trim()) return true;
+      const q = cohortSearchQuery.toLowerCase().trim();
+      return (
         p.name.toLowerCase().includes(q) ||
         p.affiliation.toLowerCase().includes(q) ||
         p.affiliationGroup.toLowerCase().includes(q) ||
         (p.personnelId && p.personnelId.toLowerCase().includes(q)) ||
         p.coursesInYear.some((c) => c.toLowerCase().includes(q))
-    );
-  }, [cohortModalTab, currentCohortSummary, cohortSearchQuery]);
+      );
+    });
+  }, [cohortModalTab, modalCohortSummary, cohortGroupFilter, cohortSearchQuery]);
 
-  // Export Annual Cohort Growth Excel (Point 2)
+  // Export Annual Cohort Growth Excel (2 Sheets: Annual Summary + PDPA-safe New Trainees Directory)
   const handleExportAnnualCohortExcel = () => {
     const workbook = XLSX.utils.book_new();
     const rows: Record<string, string | number>[] = annualCohorts.map((row) => ({
@@ -384,6 +433,8 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
       "หน้าใหม่ - หน่วยงานภายนอก": row.newByGroup["หน่วยงานภายนอก"] || 0,
       "บุคลากรเดิมต่อยอด (คน)": row.returningTrainees,
       "สัดส่วนเดิมต่อยอด (%)": `${row.returningPercentage}%`,
+      "ยืนยันเลข 13 หลัก (คน)": row.verifiedIdCount,
+      "ความสมบูรณ์เลข 13 หลัก (%)": `${row.verifiedIdPercent}%`,
     }));
 
     const totalRecordsAll = annualCohorts.reduce((acc, c) => acc + c.totalRecords, 0);
@@ -405,38 +456,68 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
       "หน้าใหม่ - หน่วยงานภายนอก": annualCohorts.reduce((a, c) => a + (c.newByGroup["หน่วยงานภายนอก"] || 0), 0),
       "บุคลากรเดิมต่อยอด (คน)": totalRecordsAll - newAll,
       "สัดส่วนเดิมต่อยอด (%)": "-",
+      "ยืนยันเลข 13 หลัก (คน)": overallIdConfidence.verifiedCount,
+      "ความสมบูรณ์เลข 13 หลัก (%)": `${overallIdConfidence.percent}%`,
     });
 
-    const ws = XLSX.utils.json_to_sheet(rows);
-    XLSX.utils.book_append_sheet(workbook, ws, "ภาพรวมบุคลากรเดี่ยวรายปี");
+    const summarySheet = XLSX.utils.json_to_sheet(rows);
+    XLSX.utils.book_append_sheet(workbook, summarySheet, "สรุปเปรียบเทียบรายปี");
+
+    const directoryRows: Record<string, string | number>[] =
+      annualNewTraineesDirectory.map((entry, idx) => ({
+        ลำดับ: idx + 1,
+        "ปีงบประมาณแรก (พ.ศ.)": entry.firstYearBE,
+        รหัสบุคลากร: entry.displayCode,
+        คำนำหน้า: entry.prefix,
+        "ชื่อ-นามสกุล": entry.name,
+        กลุ่มหน่วยงาน: entry.affiliationGroup,
+        "หน่วยงาน/สมาคม": entry.affiliation,
+        หลักสูตรที่เข้าอบรมในปีแรก: entry.coursesInFirstYear.join(", "),
+        จำนวนหลักสูตรสะสมทั้งหมด: entry.totalCoursesAllTime,
+        "สถานะเลข 13 หลัก": entry.hasVerifiedIdCard
+          ? "ยืนยันแล้ว"
+          : "รอเชื่อมเลข 13 หลัก",
+      }));
+
+    const directorySheet = XLSX.utils.json_to_sheet(directoryRows);
+    XLSX.utils.book_append_sheet(
+      workbook,
+      directorySheet,
+      "รายชื่อบุคลากรหน้าใหม่ทุกปี"
+    );
+
     XLSX.writeFile(
       workbook,
-      `SAT_Annual_Trainee_Cohort_Growth_${new Date().toISOString().split("T")[0]}.xlsx`
+      `SAT_Annual_New_Trainees_Report_${new Date().toISOString().split("T")[0]}.xlsx`
     );
   };
 
-  // Export Cohort Trainee List Modal
+  // Export Cohort Trainee List Modal (PDPA-safe: never export raw 13-digit national ID)
   const handleExportCohortListExcel = () => {
     const workbook = XLSX.utils.book_new();
-    const list =
-      cohortModalTab === "new"
-        ? currentCohortSummary.newPersonsList
-        : currentCohortSummary.returningPersonsList;
     const label = cohortModalTab === "new" ? "บุคลากรหน้าใหม่" : "บุคลากรเดิมต่อยอด";
-    const yearLabel = matrixYearFilter === "all" ? "ทุกปีงบประมาณ" : `ปี_พศ_${matrixYearFilter}`;
+    const yearLabel = cohortModalYear === "all" ? "ทุกปีงบประมาณ" : `ปี_พศ_${cohortModalYear}`;
 
-    const rows: Record<string, string | number>[] = list.map((p, idx) => ({
-      ลำดับ: idx + 1,
-      รหัสประจำตัว: p.personnelId || p.idCard,
-      คำนำหน้า: p.prefix || "",
-      "ชื่อ-นามสกุล": p.name,
-      กลุ่มสังกัด: p.affiliationGroup,
-      "หน่วยงาน/สมาคม": p.affiliation,
-      หลักสูตรที่เข้าอบรมในปีนี้: p.coursesInYear.join(", "),
-      ปีแรกที่เข้าสู่ระบบ: `พ.ศ. ${p.firstYearBE}`,
-      จำนวนหลักสูตรสะสมทั้งหมด: p.totalCoursesAllTime,
-      สถานะ: cohortModalTab === "new" ? "บุคลากรหน้าใหม่" : "ศิษย์เก่าพัฒนาต่อยอด",
-    }));
+    const rows: Record<string, string | number>[] = filteredCohortModalList.map((p, idx) => {
+      const cleanDigits = String(p.idCard || "").replace(/\D/g, "");
+      const hasVerifiedId = cleanDigits.length === 13;
+      const safeCode =
+        p.personnelId ||
+        (hasVerifiedId ? `ID-••••${cleanDigits.slice(-4)}` : p.idCard || "-");
+      return {
+        ลำดับ: idx + 1,
+        รหัสประจำตัว: safeCode,
+        คำนำหน้า: p.prefix || "",
+        "ชื่อ-นามสกุล": p.name,
+        กลุ่มสังกัด: p.affiliationGroup,
+        "หน่วยงาน/สมาคม": p.affiliation,
+        หลักสูตรที่เข้าอบรมในปีนี้: p.coursesInYear.join(", "),
+        ปีแรกที่เข้าสู่ระบบ: `พ.ศ. ${p.firstYearBE}`,
+        จำนวนหลักสูตรสะสมทั้งหมด: p.totalCoursesAllTime,
+        "สถานะเลข 13 หลัก": hasVerifiedId ? "ยืนยันแล้ว" : "รอเชื่อมเลข 13 หลัก",
+        สถานะ: cohortModalTab === "new" ? "บุคลากรหน้าใหม่" : "ศิษย์เก่าพัฒนาต่อยอด",
+      };
+    });
 
     const ws = XLSX.utils.json_to_sheet(rows);
     XLSX.utils.book_append_sheet(workbook, ws, label);
@@ -988,11 +1069,12 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setCohortModalTab("new");
-                  setCohortSearchQuery("");
-                  setIsCohortListModalOpen(true);
-                }}
+                onClick={() =>
+                  openCohortModal(
+                    matrixYearFilter === "all" ? "all" : Number(matrixYearFilter),
+                    "new"
+                  )
+                }
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition-colors"
                 title="คลิกเพื่อดูรายชื่อบุคลากรหน้าใหม่ทั้งหมดในปีนี้"
               >
@@ -1001,11 +1083,12 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
               {currentCohortSummary.returningCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setCohortModalTab("returning");
-                    setCohortSearchQuery("");
-                    setIsCohortListModalOpen(true);
-                  }}
+                  onClick={() =>
+                    openCohortModal(
+                      matrixYearFilter === "all" ? "all" : Number(matrixYearFilter),
+                      "returning"
+                    )
+                  }
                   className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 px-3 py-1.5 text-xs font-semibold shadow-xs cursor-pointer transition-colors"
                   title="คลิกเพื่อดูรายชื่อศิษย์เก่าเดิมที่กลับมาอบรมเพิ่ม"
                 >
@@ -1558,10 +1641,10 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
               type="button"
               onClick={handleExportAnnualCohortExcel}
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 shadow-2xs hover:bg-emerald-100 transition-colors cursor-pointer"
-              title="ดาวน์โหลดตารางแนวโน้มบุคลากรรายปีนี้เป็นไฟล์ Excel (.xlsx)"
+              title="ดาวน์โหลดไฟล์ Excel 2 แท็บ (สรุปเปรียบเทียบรายปี + รายชื่อบุคลากรหน้าใหม่ทุกปี)"
             >
               <span>📊</span>
-              <span>ออกรายงาน Excel</span>
+              <span>ส่งออก Excel (สรุป + รายชื่อหน้าใหม่)</span>
             </button>
             <button
               type="button"
@@ -1575,8 +1658,8 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
           </div>
         </div>
 
-        {/* 3 Executive Stat Strips */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {/* 4 Executive Stat Strips */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white text-lg">
               👥
@@ -1615,6 +1698,21 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
               <div className="text-[10px] text-indigo-700">สะท้อนการกลับมาต่อยอดอย่างต่อเนื่อง</div>
             </div>
           </div>
+
+          <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white text-lg">
+              🪪
+            </div>
+            <div>
+              <div className="text-[11px] font-bold text-amber-900">ความสมบูรณ์เลขบัตร 13 หลัก</div>
+              <div className="text-xl font-black text-amber-800">
+                {overallIdConfidence.percent}%
+              </div>
+              <div className="text-[10px] text-amber-800">
+                เชื่อมเลขบัตรแล้ว {overallIdConfidence.verifiedCount.toLocaleString()} / {overallIdConfidence.totalCount.toLocaleString()} คน
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Annual Cohort Table */}
@@ -1646,6 +1744,9 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                   สังกัดคนหน้าใหม่ (สมาคม / กกท / จ. / ภายนอก)
                 </th>
                 <th className="py-3 px-3 text-center font-bold border-l border-blue-800">
+                  ความสมบูรณ์เลข 13 หลัก
+                </th>
+                <th className="py-3 px-3 text-center font-bold border-l border-blue-800">
                   การทำงาน
                 </th>
               </tr>
@@ -1653,6 +1754,12 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
             <tbody className="divide-y divide-gray-100">
               {annualCohorts.map((cohort) => {
                 const isSelectedYear = matrixYearFilter === String(cohort.yearBE);
+                const idBadgeClass =
+                  cohort.verifiedIdPercent >= 80
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    : cohort.verifiedIdPercent >= 40
+                      ? "bg-amber-50 text-amber-800 border-amber-200"
+                      : "bg-gray-100 text-gray-600 border-gray-200";
                 return (
                   <tr
                     key={cohort.yearBE}
@@ -1662,7 +1769,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                   >
                     <td className="py-2.5 px-3.5 font-bold text-[#16265E] flex items-center gap-1.5">
                       <span>พ.ศ. {cohort.yearBE}</span>
-                      {cohort.yearBE === 2569 && (
+                      {cohort.yearBE === currentFiscalYearBE && (
                         <span className="rounded-full bg-blue-100 text-[#16265E] px-1.5 py-0.2 text-[9px] font-bold">
                           ปีปัจจุบัน
                         </span>
@@ -1675,13 +1782,31 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                       {cohort.uniquePersons.toLocaleString()} คน
                     </td>
                     <td className="py-2.5 px-3 text-center border-l border-gray-100 font-mono font-black text-emerald-700 bg-emerald-50/40">
-                      {cohort.newTrainees.toLocaleString()}
+                      <button
+                        type="button"
+                        onClick={() => openCohortModal(cohort.yearBE, "new")}
+                        className="hover:underline cursor-pointer"
+                        title={`ดูรายชื่อบุคลากรหน้าใหม่ปี พ.ศ. ${cohort.yearBE}`}
+                      >
+                        {cohort.newTrainees.toLocaleString()}
+                      </button>
                     </td>
                     <td className="py-2.5 px-3 text-center border-l border-gray-100 font-mono text-emerald-800 bg-emerald-50/20 font-bold">
                       {cohort.newPercentage}%
                     </td>
                     <td className="py-2.5 px-3 text-center border-l border-gray-100 font-mono font-black text-indigo-800 bg-indigo-50/40">
-                      {cohort.returningTrainees.toLocaleString()}
+                      {cohort.returningTrainees > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => openCohortModal(cohort.yearBE, "returning")}
+                          className="hover:underline cursor-pointer"
+                          title={`ดูรายชื่อศิษย์เก่าต่อยอดปี พ.ศ. ${cohort.yearBE}`}
+                        >
+                          {cohort.returningTrainees.toLocaleString()}
+                        </button>
+                      ) : (
+                        "0"
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-center border-l border-gray-100 font-mono text-indigo-900 bg-indigo-50/20 font-bold">
                       {cohort.returningPercentage}%
@@ -1724,23 +1849,43 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                       </div>
                     </td>
 
+                    {/* Data Confidence (13-digit ID completeness) */}
+                    <td className="py-2.5 px-3 text-center border-l border-gray-100">
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${idBadgeClass}`}
+                        title={`ยืนยันเลขบัตรประชาชน 13 หลักแล้ว ${cohort.verifiedIdCount} จาก ${cohort.uniquePersons} คนในปีนี้`}
+                      >
+                        {cohort.verifiedIdPercent}% ({cohort.verifiedIdCount}/{cohort.uniquePersons})
+                      </span>
+                    </td>
+
                     {/* Action */}
                     <td className="py-2.5 px-3 text-center border-l border-gray-100">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMatrixYearFilter(String(cohort.yearBE));
-                          window.scrollTo({ top: 800, behavior: "smooth" });
-                        }}
-                        className={`rounded-lg px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
-                          isSelectedYear
-                            ? "bg-[#16265E] text-white"
-                            : "border border-gray-300 text-gray-700 hover:bg-gray-100"
-                        }`}
-                        title="กรองตารางเมทริกซ์ด้านบนให้เป็นปีนี้"
-                      >
-                        {isSelectedYear ? "✓ กำลังดูปีนี้" : "🔍 กรองปีนี้"}
-                      </button>
+                      <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openCohortModal(cohort.yearBE, "new")}
+                          className="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors"
+                          title={`เปิดดูรายชื่อบุคลากรหน้าใหม่ปี พ.ศ. ${cohort.yearBE}`}
+                        >
+                          👥 ดูรายชื่อ ({cohort.newTrainees})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMatrixYearFilter(String(cohort.yearBE));
+                            window.scrollTo({ top: 800, behavior: "smooth" });
+                          }}
+                          className={`rounded-lg px-2 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
+                            isSelectedYear
+                              ? "bg-[#16265E] text-white"
+                              : "border border-gray-300 text-gray-700 hover:bg-gray-100"
+                          }`}
+                          title="กรองตารางเมทริกซ์ด้านบนให้เป็นปีนี้"
+                        >
+                          {isSelectedYear ? "✓ ปีนี้" : "🔍 กรอง"}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -1774,8 +1919,20 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                 <td className="py-3 px-3 border-l border-gray-200 text-center text-[10.5px] font-normal text-gray-500">
                   สัดส่วนสะสมตลอดช่วงเวลา
                 </td>
-                <td colSpan={2} className="py-3 px-3 border-l border-gray-200 text-center text-[10.5px] font-normal text-gray-500">
-                  (ระบบ กกท. พ.ศ. 2547–2569)
+                <td className="py-3 px-3 border-l border-gray-200 text-center text-[10.5px] font-normal text-gray-500">
+                  {annualYearRangeLabel ? `(ระบบ กกท. ${annualYearRangeLabel})` : "-"}
+                </td>
+                <td className="py-3 px-3 border-l border-gray-200 text-center font-mono text-[10.5px] font-bold text-amber-800">
+                  {overallIdConfidence.percent}%
+                </td>
+                <td className="py-3 px-3 border-l border-gray-200 text-center">
+                  <button
+                    type="button"
+                    onClick={() => openCohortModal("all", "new")}
+                    className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    ดูทั้งหมด
+                  </button>
                 </td>
               </tr>
             </tfoot>
@@ -2239,12 +2396,25 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
             {/* Modal Header */}
             <div className="bg-[#16265E] text-white p-5 flex items-center justify-between border-b border-blue-900">
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="rounded-md bg-blue-800/80 px-2 py-0.5 text-xs font-bold text-blue-200">
-                    {matrixYearFilter === "all" ? "ทุกปีงบประมาณ" : `ปีงบประมาณ พ.ศ. ${matrixYearFilter}`}
-                  </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={cohortModalYear === "all" ? "all" : String(cohortModalYear)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCohortModalYear(val === "all" ? "all" : Number(val));
+                    }}
+                    className="rounded-lg bg-blue-900/90 border border-blue-400/40 px-2.5 py-1 text-xs font-bold text-white focus:outline-hidden cursor-pointer"
+                    aria-label="เลือกปีงบประมาณ"
+                  >
+                    <option value="all">ทุกปีงบประมาณ</option>
+                    {annualCohorts.map((c) => (
+                      <option key={c.yearBE} value={String(c.yearBE)}>
+                        ปีงบประมาณ พ.ศ. {c.yearBE}
+                      </option>
+                    ))}
+                  </select>
                   <span className="text-xs text-blue-200">
-                    • บุคลากรเดี่ยวแท้จริง {currentCohortSummary.uniquePersons.toLocaleString()} คน
+                    • บุคลากรเดี่ยวแท้จริง {modalCohortSummary.uniquePersons.toLocaleString()} คน
                   </span>
                 </div>
                 <h3 className="mt-1 text-lg font-bold">
@@ -2279,7 +2449,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                       : "text-gray-600 hover:text-gray-900"
                   }`}
                 >
-                  🌱 บุคลากรหน้าใหม่ ({currentCohortSummary.newCount.toLocaleString()} คน)
+                  🌱 บุคลากรหน้าใหม่ ({modalCohortSummary.newCount.toLocaleString()} คน)
                 </button>
                 <button
                   type="button"
@@ -2290,13 +2460,26 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
                       : "text-gray-600 hover:text-gray-900"
                   }`}
                 >
-                  🔄 ศิษย์เก่าต่อยอด ({currentCohortSummary.returningCount.toLocaleString()} คน)
+                  🔄 ศิษย์เก่าต่อยอด ({modalCohortSummary.returningCount.toLocaleString()} คน)
                 </button>
               </div>
 
-              {/* Search & Export */}
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1 sm:w-64">
+              {/* Group Filter, Search & Export */}
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={cohortGroupFilter}
+                  onChange={(e) => setCohortGroupFilter(e.target.value)}
+                  className="rounded-xl border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-700 focus:border-[#16265E] focus:outline-hidden cursor-pointer"
+                  aria-label="กรองตามกลุ่มหน่วยงาน"
+                >
+                  <option value="all">ทุกกลุ่มหน่วยงาน (5 กลุ่ม)</option>
+                  {AFFILIATION_GROUP_OPTIONS.map((grp) => (
+                    <option key={grp} value={grp}>
+                      {grp}
+                    </option>
+                  ))}
+                </select>
+                <div className="relative flex-1 sm:w-56">
                   <span className="absolute left-3 top-2.5 text-gray-400 text-xs">🔍</span>
                   <input
                     type="text"
@@ -2402,7 +2585,7 @@ export function ProjectEvaluationTab({ trainees, isAdmin = false }: ProjectEvalu
               <div>
                 แสดง <strong>{filteredCohortModalList.length}</strong> จากทั้งหมด{" "}
                 <strong>
-                  {cohortModalTab === "new" ? currentCohortSummary.newCount : currentCohortSummary.returningCount}
+                  {cohortModalTab === "new" ? modalCohortSummary.newCount : modalCohortSummary.returningCount}
                 </strong>{" "}
                 คน
               </div>

@@ -1957,6 +1957,21 @@ export interface AnnualCohortStats {
   returningPercentage: number;
   newByGroup: Record<string, number>;
   returningByGroup: Record<string, number>;
+  verifiedIdCount: number;
+  verifiedIdPercent: number;
+}
+
+export interface AnnualNewTraineeDirectoryEntry {
+  personKey: string;
+  firstYearBE: number;
+  displayCode: string;
+  prefix: string;
+  name: string;
+  affiliationGroup: string;
+  affiliation: string;
+  coursesInFirstYear: string[];
+  totalCoursesAllTime: number;
+  hasVerifiedIdCard: boolean;
 }
 
 export interface TraineeCohortPerson {
@@ -1990,14 +2005,19 @@ export interface YearCohortSummary {
 
 /**
  * Computes Annual Cohort Stats for all years in descending order
+ * (including per-year 13-digit citizen ID verification rate for executive data confidence)
  */
 export function computeAnnualCohortStats(trainees: HistoricalTrainee[]): AnnualCohortStats[] {
   const personFirstYear = new Map<string, number>();
+  const personHasValidId = new Map<string, boolean>();
   const sortedByYearAsc = [...trainees].sort((a, b) => a.yearBE - b.yearBE);
   for (const r of sortedByYearAsc) {
     const key = getPersonUniqueKey(r);
     if (!personFirstYear.has(key)) {
       personFirstYear.set(key, r.yearBE);
+    }
+    if (String(r.idCard || "").replace(/\D/g, "").length === 13) {
+      personHasValidId.set(key, true);
     }
   }
 
@@ -2015,6 +2035,7 @@ export function computeAnnualCohortStats(trainees: HistoricalTrainee[]): AnnualC
 
     let newCount = 0;
     let returningCount = 0;
+    let verifiedIdCount = 0;
     const newByGroup: Record<string, number> = {
       "การกีฬาแห่งประเทศไทย": 0,
       "กองทุนพัฒนาการกีฬาแห่งชาติ": 0,
@@ -2032,6 +2053,9 @@ export function computeAnnualCohortStats(trainees: HistoricalTrainee[]): AnnualC
 
     for (const [key, r] of uniqueMap.entries()) {
       const grp = r.affiliationGroup || "หน่วยงานภายนอก";
+      if (personHasValidId.get(key) === true) {
+        verifiedIdCount++;
+      }
       const isNew = personFirstYear.get(key) === year;
       if (isNew) {
         newCount++;
@@ -2045,6 +2069,7 @@ export function computeAnnualCohortStats(trainees: HistoricalTrainee[]): AnnualC
     const uniquePersons = uniqueMap.size;
     const newPercentage = uniquePersons > 0 ? Math.round((newCount / uniquePersons) * 1000) / 10 : 0;
     const returningPercentage = uniquePersons > 0 ? Math.round((returningCount / uniquePersons) * 1000) / 10 : 0;
+    const verifiedIdPercent = uniquePersons > 0 ? Math.round((verifiedIdCount / uniquePersons) * 1000) / 10 : 0;
 
     return {
       yearBE: year,
@@ -2057,8 +2082,85 @@ export function computeAnnualCohortStats(trainees: HistoricalTrainee[]): AnnualC
       returningPercentage,
       newByGroup,
       returningByGroup,
+      verifiedIdCount,
+      verifiedIdPercent,
     };
   });
+}
+
+/**
+ * Builds a PDPA-safe directory of every distinct person mapped to the fiscal year they first entered
+ * the SAT registry, sorted descending by firstYearBE -> affiliationGroup -> Thai name.
+ */
+export function buildAnnualNewTraineesDirectory(
+  trainees: HistoricalTrainee[]
+): AnnualNewTraineeDirectoryEntry[] {
+  const byPerson = new Map<string, HistoricalTrainee[]>();
+  const sortedAsc = [...trainees].sort((a, b) => a.yearBE - b.yearBE);
+
+  for (const r of sortedAsc) {
+    const key = getPersonUniqueKey(r);
+    const list = byPerson.get(key);
+    if (list) {
+      list.push(r);
+    } else {
+      byPerson.set(key, [r]);
+    }
+  }
+
+  const entries: AnnualNewTraineeDirectoryEntry[] = [];
+  for (const [personKey, recs] of byPerson.entries()) {
+    const firstYearBE = recs[0].yearBE;
+    const latest = recs[recs.length - 1];
+    const coursesInFirstYear = Array.from(
+      new Set(recs.filter((r) => r.yearBE === firstYearBE).map((r) => r.courseTitle))
+    );
+    const idDigitsRecord = [...recs]
+      .reverse()
+      .find((r) => String(r.idCard || "").replace(/\D/g, "").length === 13);
+    const verifiedDigits = idDigitsRecord
+      ? String(idDigitsRecord.idCard).replace(/\D/g, "")
+      : "";
+    const hasVerifiedIdCard = verifiedDigits.length === 13;
+    const personnelId = [...recs]
+      .reverse()
+      .find((r) => Boolean(r.personnelId && r.personnelId.trim()))?.personnelId?.trim();
+    const displayCode =
+      personnelId ||
+      (hasVerifiedIdCard ? `ID-••••${verifiedDigits.slice(-4)}` : latest.idCard || "-");
+    const affiliationGroup =
+      [...recs]
+        .reverse()
+        .find((r) => Boolean(r.affiliationGroup && r.affiliationGroup.trim()))
+        ?.affiliationGroup?.trim() || "หน่วยงานภายนอก";
+    const affiliation =
+      [...recs]
+        .reverse()
+        .find((r) => Boolean(r.affiliation && r.affiliation.trim()))
+        ?.affiliation?.trim() || affiliationGroup;
+
+    entries.push({
+      personKey,
+      firstYearBE,
+      displayCode,
+      prefix: latest.prefix || "",
+      name: latest.name,
+      affiliationGroup,
+      affiliation,
+      coursesInFirstYear,
+      totalCoursesAllTime: recs.length,
+      hasVerifiedIdCard,
+    });
+  }
+
+  entries.sort((a, b) => {
+    if (b.firstYearBE !== a.firstYearBE) return b.firstYearBE - a.firstYearBE;
+    const groupCmp = a.affiliationGroup.localeCompare(b.affiliationGroup, "th");
+    if (groupCmp !== 0) return groupCmp;
+    return a.name.localeCompare(b.name, "th");
+  });
+
+  return entries;
 }
 
 /**
