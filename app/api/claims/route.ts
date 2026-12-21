@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isValidAffiliationGroup } from "@/lib/affiliation-helpers";
 import { isAdminRequestAuthorized } from "@/lib/server-auth";
 import { sendClaimDecisionEmail } from "@/lib/server-claim-email";
 import {
@@ -6,10 +7,52 @@ import {
   writeServerClaims,
   type ServerProfileClaim,
 } from "@/lib/server-claims";
+import { getSupabaseAdminClient } from "@/lib/supabase/service";
 import { isValidThaiIdCard } from "@/lib/validation";
 
 const MAX_EVIDENCE_DATA_URL_LENGTH = 1_250_000;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_VERIFY_FAILURES = 5;
+const LOCKOUT_WINDOW_MS = 10 * 60 * 1000;
+const verifyFailures = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  return realIp || "local";
+}
+
+function pruneExpiredFailures(now: number) {
+  if (verifyFailures.size <= 500) return;
+  for (const [k, entry] of verifyFailures.entries()) {
+    if (now >= entry.resetAt) {
+      verifyFailures.delete(k);
+    }
+  }
+}
+
+function recordVerifyFailure(rateKey: string, now: number) {
+  const existing = verifyFailures.get(rateKey);
+  if (!existing || now >= existing.resetAt) {
+    verifyFailures.set(rateKey, { count: 1, resetAt: now + LOCKOUT_WINDOW_MS });
+  } else {
+    verifyFailures.set(rateKey, {
+      count: existing.count + 1,
+      resetAt: existing.resetAt,
+    });
+  }
+}
+
+function formatThaiIdForQuery(cleanId: string): string {
+  return cleanId.replace(
+    /(\d{1})(\d{4})(\d{5})(\d{2})(\d{1})/,
+    "$1-$2-$3-$4-$5"
+  );
+}
 
 function isAllowedEvidenceDataUrl(value: unknown): value is string {
   if (typeof value !== "string") return false;
@@ -75,41 +118,205 @@ export async function POST(request: Request) {
       );
     }
 
+    const requestType: "identity_claim" | "affiliation_change" =
+      body.requestType === "affiliation_change"
+        ? "affiliation_change"
+        : "identity_claim";
+    const isAffiliationChange = requestType === "affiliation_change";
+    const traineeId = String(body.traineeId || "").trim();
+    const traineePersonnelId = String(body.traineePersonnelId || "").trim();
+    const currentAffiliation = String(body.currentAffiliation || "").trim();
+    const currentAffiliationGroup = isValidAffiliationGroup(
+      body.currentAffiliationGroup
+    )
+      ? body.currentAffiliationGroup.trim()
+      : undefined;
+    const newAffiliation =
+      typeof body.newAffiliation === "string" ? body.newAffiliation.trim() : "";
+    const newAffiliationGroup = isValidAffiliationGroup(body.newAffiliationGroup)
+      ? body.newAffiliationGroup.trim()
+      : undefined;
+
     if (!EMAIL_REGEX.test(cleanEmail)) {
       return NextResponse.json(
-        { ok: false, error: "กรุณาระบุอีเมลที่ถูกต้อง เพื่อรับการแจ้งผลและยืนยันการลบเอกสาร PDPA" },
-        { status: 400 }
-      );
-    }
-
-    if (!isAllowedEvidenceDataUrl(body.idCardPhotoUrl)) {
-      return NextResponse.json(
         {
           ok: false,
-          error: "กรุณาแนบรูปถ่ายบัตรประจำตัวประชาชนหรือเอกสารยืนยันตัวตน (JPG, PNG หรือ PDF)",
+          error: isAffiliationChange
+            ? "กรุณาระบุอีเมลที่ถูกต้อง เพื่อรับการแจ้งผลการพิจารณาคำขอแก้ไขสังกัด"
+            : "กรุณาระบุอีเมลที่ถูกต้อง เพื่อรับการแจ้งผลและยืนยันการลบเอกสาร PDPA",
         },
         { status: 400 }
       );
     }
 
-    if (body.idCardPhotoUrl.length > MAX_EVIDENCE_DATA_URL_LENGTH) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: "ขนาดไฟล์เอกสารแนบใหญ่เกินกำหนด กรุณาใช้รูปภาพขนาดเล็กลงแล้วลองใหม่",
-        },
-        { status: 413 }
-      );
-    }
+    let rawPhoto: string | undefined;
+    let rawPhotoName: string | undefined;
+    let phoneMatchesRecord: boolean | undefined;
 
-    const rawPhoto = body.idCardPhotoUrl;
-    const rawPhotoName =
-      typeof body.idCardPhotoName === "string" && body.idCardPhotoName.trim()
-        ? body.idCardPhotoName.trim().slice(0, 140)
-        : undefined;
+    if (isAffiliationChange) {
+      if (!newAffiliationGroup) {
+        return NextResponse.json(
+          { ok: false, error: "กรุณาเลือกกลุ่มหน่วยงานใหม่ (5 กลุ่มหลัก)" },
+          { status: 400 }
+        );
+      }
+
+      if (!newAffiliation || newAffiliation.length > 200) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "กรุณาระบุชื่อสมาคม / สังกัด / หน่วยงานใหม่ให้ครบถ้วน (ไม่เกิน 200 ตัวอักษร)",
+          },
+          { status: 400 }
+        );
+      }
+
+      if (
+        newAffiliation === currentAffiliation &&
+        newAffiliationGroup === (currentAffiliationGroup || "")
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "สังกัดและกลุ่มหน่วยงานใหม่เหมือนกับข้อมูลเดิมในระบบ",
+          },
+          { status: 400 }
+        );
+      }
+
+      const now = Date.now();
+      pruneExpiredFailures(now);
+      const rateKey = `${getClientIp(request)}:${traineePersonnelId || traineeId || cleanId}`;
+      const existingFailure = verifyFailures.get(rateKey);
+      if (existingFailure && now >= existingFailure.resetAt) {
+        verifyFailures.delete(rateKey);
+      } else if (
+        existingFailure &&
+        existingFailure.count >= MAX_VERIFY_FAILURES &&
+        now < existingFailure.resetAt
+      ) {
+        const retryAfterSec = Math.max(
+          1,
+          Math.ceil((existingFailure.resetAt - now) / 1000)
+        );
+        const waitMin = Math.max(1, Math.ceil(retryAfterSec / 60));
+        return NextResponse.json(
+          {
+            ok: false,
+            retryAfterSec,
+            error: `ยืนยันตัวตนผิดพลาดเกินกำหนด กรุณารอ ${waitMin} นาทีแล้วลองใหม่อีกครั้ง`,
+          },
+          { status: 429 }
+        );
+      }
+
+      const supabase = getSupabaseAdminClient();
+      if (supabase && (traineePersonnelId || traineeId)) {
+        const query = supabase
+          .from("alumni")
+          .select("id, personnel_id, id_card, phone");
+        const { data: rows, error: lookupErr } = traineePersonnelId
+          ? await query.eq("personnel_id", traineePersonnelId)
+          : await query.eq("id", traineeId);
+
+        if (lookupErr) {
+          console.warn(
+            "POST /api/claims alumni ownership lookup warning:",
+            lookupErr.message
+          );
+        } else if (Array.isArray(rows) && rows.length > 0) {
+          const verifiedRows = rows.filter(
+            (r) => String(r.id_card || "").replace(/\D/g, "").length === 13
+          );
+          if (verifiedRows.length > 0) {
+            const matchedIdRow = verifiedRows.find(
+              (r) => String(r.id_card || "").replace(/\D/g, "") === cleanId
+            );
+            if (!matchedIdRow) {
+              recordVerifyFailure(rateKey, now);
+              return NextResponse.json(
+                {
+                  ok: false,
+                  error:
+                    "เลขประจำตัวประชาชนไม่ตรงกับข้อมูลเจ้าของประวัติที่ยืนยันตัวตนไว้ในระบบ กรุณาตรวจสอบอีกครั้ง",
+                },
+                { status: 403 }
+              );
+            }
+            verifyFailures.delete(rateKey);
+
+            const phones = verifiedRows
+              .map((r) => String(r.phone || "").replace(/\D/g, ""))
+              .filter((p) => p.length >= 9 && p.length <= 10);
+            if (phones.length > 0) {
+              phoneMatchesRecord = phones.includes(cleanPhone);
+            }
+          }
+        }
+      }
+
+      if (
+        typeof body.idCardPhotoUrl === "string" &&
+        body.idCardPhotoUrl.trim()
+      ) {
+        if (!isAllowedEvidenceDataUrl(body.idCardPhotoUrl)) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                "รองรับเฉพาะไฟล์รูปภาพ (JPG, PNG, WEBP) หรือไฟล์ PDF เท่านั้น",
+            },
+            { status: 400 }
+          );
+        }
+        if (body.idCardPhotoUrl.length > MAX_EVIDENCE_DATA_URL_LENGTH) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                "ขนาดไฟล์เอกสารแนบใหญ่เกินกำหนด กรุณาใช้รูปภาพขนาดเล็กลงแล้วลองใหม่",
+            },
+            { status: 413 }
+          );
+        }
+        rawPhoto = body.idCardPhotoUrl;
+        rawPhotoName =
+          typeof body.idCardPhotoName === "string" &&
+          body.idCardPhotoName.trim()
+            ? body.idCardPhotoName.trim().slice(0, 140)
+            : undefined;
+      }
+    } else {
+      if (!isAllowedEvidenceDataUrl(body.idCardPhotoUrl)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "กรุณาแนบรูปถ่ายบัตรประจำตัวประชาชนหรือเอกสารยืนยันตัวตน (JPG, PNG หรือ PDF)",
+          },
+          { status: 400 }
+        );
+      }
+
+      if (body.idCardPhotoUrl.length > MAX_EVIDENCE_DATA_URL_LENGTH) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "ขนาดไฟล์เอกสารแนบใหญ่เกินกำหนด กรุณาใช้รูปภาพขนาดเล็กลงแล้วลองใหม่",
+          },
+          { status: 413 }
+        );
+      }
+
+      rawPhoto = body.idCardPhotoUrl;
+      rawPhotoName =
+        typeof body.idCardPhotoName === "string" && body.idCardPhotoName.trim()
+          ? body.idCardPhotoName.trim().slice(0, 140)
+          : undefined;
+    }
 
     const claims = await readServerClaims();
-    const traineePersonnelId = String(body.traineePersonnelId || "").trim();
 
     const existingPending = claims.find(
       (c) =>
@@ -119,10 +326,14 @@ export async function POST(request: Request) {
     );
 
     if (existingPending) {
+      const pendingTypeLabel =
+        existingPending.requestType === "affiliation_change"
+          ? "คำขอแก้ไขสังกัด"
+          : "คำขอยืนยันตัวตน";
       return NextResponse.json(
         {
           ok: false,
-          error: `มีคำขอยืนยันตัวตนสำหรับบุคคลนี้อยู่ในคิวรอการตรวจสอบแล้ว (รหัสอ้างอิง: ${existingPending.id})`,
+          error: `มี${pendingTypeLabel}สำหรับบุคคลนี้อยู่ในคิวรอการตรวจสอบแล้ว (รหัสอ้างอิง: ${existingPending.id})`,
         },
         { status: 409 }
       );
@@ -130,10 +341,12 @@ export async function POST(request: Request) {
 
     const newClaim: ServerProfileClaim = {
       id: generateCollisionSafeClaimId(claims),
-      traineeId: String(body.traineeId || "").trim(),
+      ...(isAffiliationChange ? { requestType: "affiliation_change" as const } : {}),
+      traineeId,
       traineePersonnelId,
       traineeName,
-      currentAffiliation: String(body.currentAffiliation || "").trim(),
+      currentAffiliation,
+      ...(currentAffiliationGroup ? { currentAffiliationGroup } : {}),
       currentCourseTitle: String(body.currentCourseTitle || "").trim(),
       latestYearBE:
         typeof body.latestYearBE === "number" ? body.latestYearBE : undefined,
@@ -145,15 +358,14 @@ export async function POST(request: Request) {
       idCard: cleanId,
       phone: String(body.phone || "").trim(),
       email: cleanEmail,
-      newAffiliation:
-        typeof body.newAffiliation === "string" && body.newAffiliation.trim()
-          ? body.newAffiliation.trim()
-          : undefined,
+      newAffiliation: newAffiliation || undefined,
+      ...(newAffiliationGroup ? { newAffiliationGroup } : {}),
+      ...(phoneMatchesRecord !== undefined ? { phoneMatchesRecord } : {}),
       note:
         typeof body.note === "string" && body.note.trim()
           ? body.note.trim()
           : undefined,
-      idCardPhotoUrl: rawPhoto,
+      ...(rawPhoto ? { idCardPhotoUrl: rawPhoto } : {}),
       ...(rawPhotoName ? { idCardPhotoName: rawPhotoName } : {}),
       status: "pending",
       submittedAt: new Date().toISOString(),
@@ -227,6 +439,9 @@ export async function PATCH(request: Request) {
       );
     }
 
+    const hadEvidencePhoto = Boolean(
+      target.idCardPhotoUrl || target.idCardPhotoName
+    );
     const now = new Date().toISOString();
     let updatedClaim: ServerProfileClaim = target;
     const nextClaims: ServerProfileClaim[] = claims.map((c) => {
@@ -269,6 +484,100 @@ export async function PATCH(request: Request) {
       );
     }
 
+    // อัปเดตตาราง alumni ใน Supabase โดยตรงฝั่ง Server เพื่อไม่ให้พลาดแม้แอดมินเปิด /admin/claims โดยไม่ได้โหลดหน้า /alumni
+    let serverUpdatedAlumniCount = 0;
+    if (action === "approve") {
+      const supabase = getSupabaseAdminClient();
+      if (supabase) {
+        try {
+          const cleanId = String(updatedClaim.idCard || "").replace(/\D/g, "");
+          const formattedId =
+            cleanId.length === 13 ? formatThaiIdForQuery(cleanId) : "";
+          const matchedIdSet = new Set<string>();
+
+          if (updatedClaim.traineePersonnelId) {
+            const { data: byPid } = await supabase
+              .from("alumni")
+              .select("id")
+              .eq("personnel_id", updatedClaim.traineePersonnelId);
+            for (const row of byPid || []) {
+              if (row.id) matchedIdSet.add(row.id);
+            }
+          }
+
+          if (cleanId.length === 13) {
+            const { data: byIdCard } = await supabase
+              .from("alumni")
+              .select("id")
+              .in("id_card", [cleanId, formattedId]);
+            for (const row of byIdCard || []) {
+              if (row.id) matchedIdSet.add(row.id);
+            }
+          }
+
+          if (matchedIdSet.size === 0 && updatedClaim.traineeId) {
+            const { data: byId } = await supabase
+              .from("alumni")
+              .select("id")
+              .eq("id", updatedClaim.traineeId);
+            for (const row of byId || []) {
+              if (row.id) matchedIdSet.add(row.id);
+            }
+          }
+
+          const matchedIds = Array.from(matchedIdSet);
+          if (matchedIds.length > 0) {
+            const isAffiliationChange =
+              updatedClaim.requestType === "affiliation_change";
+            const nextAff =
+              updatedClaim.newAffiliation || updatedClaim.currentAffiliation;
+
+            const alumniUpdatePayload = isAffiliationChange
+              ? {
+                  ...(nextAff ? { affiliation: nextAff, sports_type: nextAff } : {}),
+                  ...(updatedClaim.newAffiliationGroup
+                    ? { affiliation_group: updatedClaim.newAffiliationGroup }
+                    : {}),
+                  ...(updatedClaim.email ? { email: updatedClaim.email } : {}),
+                  updated_at: now,
+                }
+              : {
+                  id_card: cleanId,
+                  ...(updatedClaim.phone ? { phone: updatedClaim.phone } : {}),
+                  ...(updatedClaim.email ? { email: updatedClaim.email } : {}),
+                  ...(updatedClaim.newAffiliation
+                    ? {
+                        affiliation: updatedClaim.newAffiliation,
+                        sports_type: updatedClaim.newAffiliation,
+                      }
+                    : {}),
+                  ...(updatedClaim.newAffiliationGroup
+                    ? { affiliation_group: updatedClaim.newAffiliationGroup }
+                    : {}),
+                  status: "active" as const,
+                  updated_at: now,
+                };
+
+            const { error: alumniUpErr } = await supabase
+              .from("alumni")
+              .update(alumniUpdatePayload)
+              .in("id", matchedIds);
+
+            if (!alumniUpErr) {
+              serverUpdatedAlumniCount = matchedIds.length;
+            } else {
+              console.warn(
+                "PATCH /api/claims alumni update warning:",
+                alumniUpErr.message
+              );
+            }
+          }
+        } catch (alumniErr) {
+          console.warn("PATCH /api/claims direct alumni sync error:", alumniErr);
+        }
+      }
+    }
+
     const requestOrigin = new URL(request.url).origin;
     const siteUrl = (
       process.env.NEXT_PUBLIC_SITE_URL ||
@@ -284,6 +593,10 @@ export async function PATCH(request: Request) {
           claimId: updatedClaim.id,
           idCard: updatedClaim.idCard,
           action,
+          requestType: updatedClaim.requestType,
+          newAffiliation: updatedClaim.newAffiliation,
+          newAffiliationGroup: updatedClaim.newAffiliationGroup,
+          hadEvidencePhoto,
           rejectionReason: updatedClaim.rejectionReason,
           photoPurgedAt: updatedClaim.photoPurgedAt || now,
           siteUrl,
@@ -304,7 +617,8 @@ export async function PATCH(request: Request) {
       ok: true,
       claim: updatedClaim,
       claims: finalClaims,
-      photoPurged: true,
+      photoPurged: hadEvidencePhoto,
+      serverUpdatedAlumniCount,
       emailNotification,
     });
   } catch (err) {

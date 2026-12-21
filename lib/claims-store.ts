@@ -7,10 +7,12 @@ import { isAdminAuthenticated } from "./admin-auth";
 
 export interface ProfileClaim {
   id: string;
+  requestType?: "identity_claim" | "affiliation_change";
   traineeId: string;
   traineePersonnelId: string;
   traineeName: string;
   currentAffiliation: string;
+  currentAffiliationGroup?: string;
   currentCourseTitle: string;
   latestYearBE?: number;
   totalCoursesCount?: number;
@@ -21,6 +23,8 @@ export interface ProfileClaim {
   phone: string; // 10-digit mobile phone
   email?: string;
   newAffiliation?: string;
+  newAffiliationGroup?: string;
+  phoneMatchesRecord?: boolean;
   note?: string;
   idCardPhotoUrl?: string; // Base64 data URL (cropped/capped)
   idCardPhotoName?: string;
@@ -343,6 +347,7 @@ export async function approveProfileClaim(
       claim?: ProfileClaim;
       claims?: ProfileClaim[];
       photoPurged?: boolean;
+      serverUpdatedAlumniCount?: number;
       emailNotification?: {
         attempted?: boolean;
         sent?: boolean;
@@ -360,14 +365,28 @@ export async function approveProfileClaim(
     }
 
     const approvedClaim = data.claim;
-    const identifier = approvedClaim.traineePersonnelId || approvedClaim.traineeName;
-    const updatedRecords = updatePersonProfile(identifier, {
-      idCard: approvedClaim.idCard,
-      phone: approvedClaim.phone,
-      email: approvedClaim.email,
-      affiliation: approvedClaim.newAffiliation || approvedClaim.currentAffiliation,
-      status: "active",
-    });
+    const isAffiliationChange =
+      approvedClaim.requestType === "affiliation_change";
+    const identifier =
+      approvedClaim.traineePersonnelId ||
+      approvedClaim.idCard ||
+      approvedClaim.traineeName;
+    const updatedRecords = isAffiliationChange
+      ? updatePersonProfile(identifier, {
+          affiliation:
+            approvedClaim.newAffiliation || approvedClaim.currentAffiliation,
+          affiliationGroup: approvedClaim.newAffiliationGroup || undefined,
+          email: approvedClaim.email || undefined,
+        })
+      : updatePersonProfile(identifier, {
+          idCard: approvedClaim.idCard,
+          phone: approvedClaim.phone,
+          email: approvedClaim.email,
+          affiliation:
+            approvedClaim.newAffiliation || approvedClaim.currentAffiliation,
+          affiliationGroup: approvedClaim.newAffiliationGroup || undefined,
+          status: "active",
+        });
 
     if (Array.isArray(data.claims)) {
       hasLoadedFromCloud = true;
@@ -381,8 +400,13 @@ export async function approveProfileClaim(
 
     return {
       success: true,
-      updatedCount: updatedRecords,
-      photoPurged: Boolean(data.photoPurged ?? true),
+      updatedCount: Math.max(
+        updatedRecords,
+        typeof data.serverUpdatedAlumniCount === "number"
+          ? data.serverUpdatedAlumniCount
+          : 0
+      ),
+      photoPurged: Boolean(data.photoPurged ?? false),
       emailSent: Boolean(data.emailNotification?.sent),
       emailProvider: data.emailNotification?.provider,
     };

@@ -11,6 +11,7 @@ import {
 } from "@/lib/alumni-store";
 import { loginAdmin } from "@/lib/admin-auth";
 import { ClaimProfileModal } from "@/components/alumni/claim-profile-modal";
+import { AffiliationChangeModal } from "@/components/alumni/affiliation-change-modal";
 
 function formatMaskedPhone(rawPhone: string | undefined, isAdmin: boolean): string {
   if (!rawPhone) return "";
@@ -64,6 +65,7 @@ export function PersonnelPassportModal({
   const [pinError, setPinError] = useState("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isClaimModalOpen, setIsClaimModalOpen] = useState(false);
+  const [isAffiliationChangeOpen, setIsAffiliationChangeOpen] = useState(false);
   const [deletingCertId, setDeletingCertId] = useState<string | null>(null);
   const deletingCertIdRef = useRef<string | null>(null);
 
@@ -259,10 +261,21 @@ export function PersonnelPassportModal({
                     <span>แก้ไขข้อมูลบุคลากร (Admin)</span>
                   </button>
                 ) : cleanId.length === 13 ? (
-                  <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 text-emerald-300 px-2.5 py-1 text-[11px] font-bold border border-emerald-400/30">
-                    <span>✓</span>
-                    <span>ยืนยันตัวตนแล้ว</span>
-                  </span>
+                  <>
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 text-emerald-300 px-2.5 py-1 text-[11px] font-bold border border-emerald-400/30">
+                      <span>✓</span>
+                      <span>ยืนยันตัวตนแล้ว</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsAffiliationChangeOpen(true)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/15 hover:bg-white/25 text-white px-2.5 py-1 text-[11px] font-bold border border-white/30 transition-all cursor-pointer"
+                      title="แจ้งขอแก้ไขกลุ่มหน่วยงานหรือชื่อสังกัดใหม่ (ส่งเจ้าหน้าที่ตรวจสอบ)"
+                    >
+                      <span>📝</span>
+                      <span>แจ้งขอเปลี่ยนสังกัด</span>
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -895,6 +908,28 @@ export function PersonnelPassportModal({
           onClose={() => setIsClaimModalOpen(false)}
           onSuccess={(claimId) => {
             setToastMessage(`✓ ส่งคำขอยืนยันตัวตนเรียบร้อยแล้ว (รหัส: ${claimId})`);
+            setTimeout(() => setToastMessage(null), 5000);
+          }}
+        />
+      )}
+      {/* Affiliation Change Request Modal (Verified Alumni) */}
+      {isAffiliationChangeOpen && primary && (
+        <AffiliationChangeModal
+          trainee={{
+            id: primary.id,
+            personnelId: primary.personnelId,
+            name: primary.name,
+            affiliation: primary.affiliation,
+            affiliationGroup: primary.affiliationGroup,
+            courseTitle: primary.courseTitle,
+            latestYearBE: primary.yearBE,
+            totalCoursesCount: records.length,
+          }}
+          onClose={() => setIsAffiliationChangeOpen(false)}
+          onSuccess={(claimId) => {
+            setToastMessage(
+              `✓ ส่งคำขอเปลี่ยนสังกัดเรียบร้อยแล้ว (รหัส: ${claimId})`
+            );
             setTimeout(() => setToastMessage(null), 5000);
           }}
         />

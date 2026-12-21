@@ -2,6 +2,10 @@
 
 import { useEffect, useState, useMemo, useRef } from "react";
 import {
+  refreshAlumniFromCloud,
+  useAlumniStore,
+} from "@/lib/alumni-store";
+import {
   useProfileClaimsStore,
   refreshClaimsFromCloud,
   approveProfileClaim,
@@ -12,8 +16,10 @@ import {
 import { formatThaiIdCard } from "@/lib/validation";
 
 export function ClaimsReviewTab() {
+  useAlumniStore();
   const { claims } = useProfileClaimsStore();
   const [filterStatus, setFilterStatus] = useState<"all" | "pending" | "approved" | "rejected">("pending");
+  const [filterType, setFilterType] = useState<"all" | "identity_claim" | "affiliation_change">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPhoto, setSelectedPhoto] = useState<string | null>(null);
   const [actionClaim, setActionClaim] = useState<ProfileClaim | null>(null);
@@ -34,35 +40,43 @@ export function ClaimsReviewTab() {
 
   const filteredClaims = useMemo(() => {
     return claims.filter((c) => {
+      const claimType = c.requestType === "affiliation_change" ? "affiliation_change" : "identity_claim";
       if (filterStatus !== "all" && c.status !== filterStatus) return false;
+      if (filterType !== "all" && claimType !== filterType) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const matchName = c.traineeName.toLowerCase().includes(q) || c.claimantName.toLowerCase().includes(q);
         const matchId = c.idCard.includes(q) || c.traineePersonnelId.toLowerCase().includes(q) || c.id.toLowerCase().includes(q);
-        const matchAffil = c.currentAffiliation.toLowerCase().includes(q);
+        const matchAffil =
+          c.currentAffiliation.toLowerCase().includes(q) ||
+          (c.newAffiliation || "").toLowerCase().includes(q) ||
+          (c.newAffiliationGroup || "").toLowerCase().includes(q);
         return matchName || matchId || matchAffil;
       }
       return true;
     });
-  }, [claims, filterStatus, searchQuery]);
+  }, [claims, filterStatus, filterType, searchQuery]);
 
   const stats = useMemo(() => {
     const total = claims.length;
     const pending = claims.filter((c) => c.status === "pending").length;
     const approved = claims.filter((c) => c.status === "approved").length;
     const rejected = claims.filter((c) => c.status === "rejected").length;
-    return { total, pending, approved, rejected };
+    const affiliationPending = claims.filter(
+      (c) => c.status === "pending" && c.requestType === "affiliation_change"
+    ).length;
+    return { total, pending, approved, rejected, affiliationPending };
   }, [claims]);
 
   const handleApprove = async (claim: ProfileClaim) => {
     if (isProcessingRef.current) return;
-    if (
-      !confirm(
-        `ยืนยันการอนุมัติคำขอของ "${claim.traineeName}" ใช่หรือไม่?\n\n1. ระบบจะผูกเลขประจำตัวประชาชน 13 หลัก (${formatThaiIdCard(
+    const isAffChange = claim.requestType === "affiliation_change";
+    const confirmText = isAffChange
+      ? `ยืนยันการอนุมัติคำขอเปลี่ยนสังกัดของ "${claim.traineeName}" ใช่หรือไม่?\n\n1. เปลี่ยนกลุ่มหน่วยงานเป็น: ${claim.newAffiliationGroup || "-"}\n2. เปลี่ยนชื่อสังกัดเป็น: ${claim.newAffiliation || "-"}\n3. อัปเดตข้อมูลให้ครบทุกหลักสูตรในทำเนียบ กกท.${claim.email ? `\n4. ส่งอีเมลแจ้งผลไปยัง ${claim.email}` : ""}`
+      : `ยืนยันการอนุมัติคำขอของ "${claim.traineeName}" ใช่หรือไม่?\n\n1. ระบบจะผูกเลขประจำตัวประชาชน 13 หลัก (${formatThaiIdCard(
           claim.idCard
-        )}) และเบอร์โทรศัพท์เข้าสู่ประวัติในทำเนียบ กกท. ทุกหลักสูตร\n2. ระบบจะลบภาพเอกสารยืนยันตัวตนออกจากเซิร์ฟเวอร์ถาวรตาม PDPA\n3. ส่งอีเมลแจ้งผล การลบเอกสาร และเชิญรายงานการปฏิบัติหน้าที่${claim.email ? ` ไปยัง ${claim.email}` : ""}`
-      )
-    ) {
+        )}) และเบอร์โทรศัพท์เข้าสู่ประวัติในทำเนียบ กกท. ทุกหลักสูตร\n2. ระบบจะลบภาพเอกสารยืนยันตัวตนออกจากเซิร์ฟเวอร์ถาวรตาม PDPA\n3. ส่งอีเมลแจ้งผล การลบเอกสาร และเชิญรายงานการปฏิบัติหน้าที่${claim.email ? ` ไปยัง ${claim.email}` : ""}`;
+    if (!confirm(confirmText)) {
       return;
     }
 
@@ -71,13 +85,16 @@ export function ClaimsReviewTab() {
     try {
       const res = await approveProfileClaim(claim.id, "ผู้ดูแลระบบ กกท.");
       if (res.success) {
+        void refreshAlumniFromCloud();
         const emailNote = res.emailSent
           ? " · ส่งอีเมลแจ้งผู้ยื่นแล้ว"
           : claim.email
-            ? " · (ไม่สามาถส่งอีเมลอัตโนมัติได้)"
+            ? " · (ไม่สามารถส่งอีเมลอัตโนมัติได้)"
             : "";
         showToast(
-          `✓ อนุมัติและผูกสิทธิ์สำเร็จ! อัปเดต ${res.updatedCount} หลักสูตร และลบภาพเอกสารตาม PDPA แล้ว${emailNote}`
+          isAffChange
+            ? `✓ อนุมัติเปลี่ยนสังกัดสำเร็จ! อัปเดต ${res.updatedCount} หลักสูตร${emailNote}`
+            : `✓ อนุมัติและผูกสิทธิ์สำเร็จ! อัปเดต ${res.updatedCount} หลักสูตร และลบภาพเอกสารตาม PDPA แล้ว${emailNote}`
         );
       } else {
         alert(`เกิดข้อผิดพลาด: ${res.error}`);
@@ -133,11 +150,11 @@ export function ClaimsReviewTab() {
                 🪪
               </span>
               <h2 className="text-lg sm:text-xl font-black text-gray-900 tracking-tight">
-                ตรวจสอบคำขอยืนยันตัวตนเจ้าของประวัติ (Identity Claim Queue)
+                ตรวจสอบคำขอยืนยันตัวตนและขอเปลี่ยนสังกัด
               </h2>
             </div>
             <p className="text-xs text-gray-500">
-              ตรวจสอบคำขอผูกเลขประจำตัวประชาชน 13 หลัก จากโค้ช ผู้ตัดสิน และผู้บริหารกีฬา เพื่อมอบสิทธิ์เข้าถึงพาสปอร์ตดิจิทัล
+              ตรวจสอบคำขอผูกเลขประจำตัวประชาชน 13 หลัก และคำขอแก้ไขสังกัด/กลุ่มหน่วยงานของบุคลากรกีฬาในทำเนียบ กกท.
             </p>
           </div>
 
@@ -201,15 +218,53 @@ export function ClaimsReviewTab() {
             </button>
           </div>
 
-          {/* Search Input */}
-          <div className="w-full sm:w-72">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ค้นหาชื่อ, เลขบัตร 13 หลัก, หรือสังกัด..."
-              className="w-full rounded-xl border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-800 placeholder-gray-400 focus:border-[#16265E] focus:outline-hidden"
-            />
+          {/* Search Input & Request Type Filter */}
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="flex items-center gap-1 rounded-xl bg-gray-100 p-1">
+              <button
+                type="button"
+                onClick={() => setFilterType("all")}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
+                  filterType === "all"
+                    ? "bg-white text-[#16265E] shadow-2xs"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                ทุกประเภท
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterType("identity_claim")}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
+                  filterType === "identity_claim"
+                    ? "bg-white text-blue-700 shadow-2xs"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                🪪 ยืนยันตัวตน
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterType("affiliation_change")}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
+                  filterType === "affiliation_change"
+                    ? "bg-white text-indigo-700 shadow-2xs"
+                    : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                🔄 ขอเปลี่ยนสังกัด
+                {stats.affiliationPending > 0 ? ` (${stats.affiliationPending})` : ""}
+              </button>
+            </div>
+            <div className="w-full sm:w-64">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ค้นหาชื่อ, เลขบัตร 13 หลัก, หรือสังกัด..."
+                className="w-full rounded-xl border border-gray-300 bg-white px-3 py-1.5 text-xs text-gray-800 placeholder-gray-400 focus:border-[#16265E] focus:outline-hidden"
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -247,6 +302,17 @@ export function ClaimsReviewTab() {
                     </span>
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                        claim.requestType === "affiliation_change"
+                          ? "bg-indigo-100 text-indigo-800 border border-indigo-200"
+                          : "bg-blue-100 text-blue-800 border border-blue-200"
+                      }`}
+                    >
+                      {claim.requestType === "affiliation_change"
+                        ? "🔄 ขอเปลี่ยนสังกัด"
+                        : "🪪 ยืนยันตัวตน"}
+                    </span>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                         claim.status === "pending"
                           ? "bg-amber-100 text-amber-900 border border-amber-300"
                           : claim.status === "approved"
@@ -257,7 +323,9 @@ export function ClaimsReviewTab() {
                       {claim.status === "pending"
                         ? "⏳ รอการตรวจสอบ"
                         : claim.status === "approved"
-                        ? "✓ อนุมัติและผูกสิทธิ์แล้ว"
+                        ? claim.requestType === "affiliation_change"
+                          ? "✓ อนุมัติเปลี่ยนสังกัดแล้ว"
+                          : "✓ อนุมัติและผูกสิทธิ์แล้ว"
                         : "✕ ปฏิเสธคำขอ"}
                     </span>
                     <span className="text-[11px] text-gray-400">
@@ -277,8 +345,13 @@ export function ClaimsReviewTab() {
                         🏛️ ข้อมูลเดิมในทำเนียบ กกท.
                       </span>
                       <p className="text-sm font-black text-gray-900">{claim.traineeName}</p>
+                      {claim.currentAffiliationGroup && (
+                        <p className="text-[11px] text-gray-600 mt-0.5">
+                          🏛️ กลุ่มเดิม: <strong>{claim.currentAffiliationGroup}</strong>
+                        </p>
+                      )}
                       <p className="text-xs text-gray-600 mt-0.5">
-                        📍 สังกัด: {claim.currentAffiliation}
+                        📍 สังกัดเดิม: {claim.currentAffiliation}
                       </p>
                       <p className="text-[11px] text-gray-500 mt-0.5">
                         🎓 หลักสูตร: {claim.currentCourseTitle}
@@ -290,10 +363,53 @@ export function ClaimsReviewTab() {
                     </div>
 
                     {/* Column 2: Claimant Submitted Data */}
-                    <div className="rounded-xl bg-blue-50/60 p-3 border border-blue-200">
-                      <span className="text-[10px] font-bold text-blue-900 uppercase tracking-wider block mb-1">
-                        🪪 ข้อมูลที่ขอยืนยันเพื่อผูกสิทธิ์
+                    <div
+                      className={`rounded-xl p-3 border ${
+                        claim.requestType === "affiliation_change"
+                          ? "bg-indigo-50/60 border-indigo-200"
+                          : "bg-blue-50/60 border-blue-200"
+                      }`}
+                    >
+                      <span
+                        className={`text-[10px] font-bold uppercase tracking-wider block mb-1 ${
+                          claim.requestType === "affiliation_change"
+                            ? "text-indigo-900"
+                            : "text-blue-900"
+                        }`}
+                      >
+                        {claim.requestType === "affiliation_change"
+                          ? "🔄 ข้อมูลสังกัดใหม่ที่ขอแก้ไข"
+                          : "🪪 ข้อมูลที่ขอยืนยันเพื่อผูกสิทธิ์"}
                       </span>
+
+                      {claim.requestType === "affiliation_change" && (
+                        <div className="mb-2 rounded-lg bg-white/85 border border-indigo-200 p-2 space-y-1 text-xs">
+                          <p className="text-indigo-950">
+                            <span className="font-semibold text-indigo-700">กลุ่มหน่วยงานใหม่:</span>{" "}
+                            <strong>{claim.newAffiliationGroup || "-"}</strong>
+                          </p>
+                          <p className="text-indigo-950">
+                            <span className="font-semibold text-indigo-700">ชื่อสังกัดใหม่:</span>{" "}
+                            <strong>{claim.newAffiliation || "-"}</strong>
+                          </p>
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                              ✓ เลขบัตร 13 หลักตรงกับประวัติเดิม
+                            </span>
+                            {claim.phoneMatchesRecord === true && (
+                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                ✓ เบอร์โทรตรงกับประวัติเดิม
+                              </span>
+                            )}
+                            {claim.phoneMatchesRecord === false && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                ⚠️ เบอร์โทรไม่ตรงกับประวัติเดิม — โปรดตรวจสอบ
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       <p className="text-sm font-bold text-blue-950 flex items-center gap-2">
                         <span>เลขบัตร ปชช:</span>
                         <span className="font-mono bg-white px-2 py-0.5 rounded-md border border-blue-300 text-[#16265E] font-black">
@@ -308,11 +424,13 @@ export function ClaimsReviewTab() {
                           ✉️ อีเมล: {claim.email}
                         </p>
                       )}
-                      {claim.newAffiliation && claim.newAffiliation !== claim.currentAffiliation && (
-                        <p className="text-xs text-amber-800 mt-0.5 font-semibold">
-                          🔄 ขออัปเดตสังกัด: {claim.newAffiliation}
-                        </p>
-                      )}
+                      {claim.requestType !== "affiliation_change" &&
+                        claim.newAffiliation &&
+                        claim.newAffiliation !== claim.currentAffiliation && (
+                          <p className="text-xs text-amber-800 mt-0.5 font-semibold">
+                            🔄 ขออัปเดตสังกัด: {claim.newAffiliation}
+                          </p>
+                        )}
                       {claim.note && (
                         <p className="text-[11px] text-gray-600 italic mt-1 bg-white/70 p-1.5 rounded-md border border-gray-200">
                           &quot;{claim.note}&quot;
@@ -347,6 +465,13 @@ export function ClaimsReviewTab() {
                         </span>
                       )}
                     </div>
+                  ) : claim.requestType === "affiliation_change" &&
+                    claim.status === "pending" ? (
+                    <span className="text-[10.5px] text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1 text-center">
+                      ไม่ได้แนบเอกสารเพิ่ม
+                      <br />
+                      (ตรวจสอบผ่านเลขบัตร 13 หลักแล้ว)
+                    </span>
                   ) : (
                     <span className="text-[11px] text-gray-400 italic">ไม่มีไฟล์แนบ</span>
                   )}
@@ -358,10 +483,18 @@ export function ClaimsReviewTab() {
                         type="button"
                         disabled={isProcessing}
                         onClick={() => handleApprove(claim)}
-                        className="flex-1 sm:flex-initial rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors shadow-sm cursor-pointer flex items-center justify-center gap-1.5"
+                        className={`flex-1 sm:flex-initial rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50 transition-colors shadow-sm cursor-pointer flex items-center justify-center gap-1.5 ${
+                          claim.requestType === "affiliation_change"
+                            ? "bg-indigo-600 hover:bg-indigo-700"
+                            : "bg-emerald-600 hover:bg-emerald-700"
+                        }`}
                       >
                         <span>✓</span>
-                        <span>อนุมัติและผูกสิทธิ์</span>
+                        <span>
+                          {claim.requestType === "affiliation_change"
+                            ? "อนุมัติเปลี่ยนสังกัด"
+                            : "อนุมัติและผูกสิทธิ์"}
+                        </span>
                       </button>
 
                       <button
@@ -381,7 +514,11 @@ export function ClaimsReviewTab() {
                   {/* Approved Info */}
                   {claim.status === "approved" && (
                     <div className="text-right">
-                      <p className="text-[11px] font-bold text-emerald-800">✓ ผูกสิทธิ์สำเร็จแล้ว</p>
+                      <p className="text-[11px] font-bold text-emerald-800">
+                        {claim.requestType === "affiliation_change"
+                          ? "✓ อัปเดตสังกัดแล้ว"
+                          : "✓ ผูกสิทธิ์สำเร็จแล้ว"}
+                      </p>
                       <p className="text-[10px] text-gray-400">
                         โดย: {claim.reviewedBy || "Admin"} ·{" "}
                         {claim.reviewedAt

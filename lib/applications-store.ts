@@ -27,6 +27,7 @@ import {
   syncRankingsToSupabase,
   syncReviewToSupabase,
 } from "@/lib/supabase/sync";
+import { buildAffiliationChangeAuditNote } from "@/lib/affiliation-helpers";
 import { getDocumentFromStorage } from "@/lib/document-storage";
 
 export type ApplicantDocumentKind =
@@ -1163,6 +1164,100 @@ export function updateApplicantRankings(
     });
     void syncRankingsToSupabase(payloadWithCourse);
   }
+}
+
+export async function updateApplicationProfile(
+  ref: string,
+  updates: { affiliation: string; position: string },
+  editor: string = SEED_REVIEWER
+): Promise<{ ok: boolean; error?: string; unchanged?: boolean }> {
+  const cleanAffiliation = String(updates.affiliation ?? "").trim();
+  const cleanPosition = String(updates.position ?? "").trim();
+
+  if (!cleanAffiliation) {
+    return { ok: false, error: "กรุณาระบุข้อมูลสังกัด" };
+  }
+  if (!cleanPosition) {
+    return { ok: false, error: "กรุณาระบุตำแหน่ง" };
+  }
+
+  const current = state.applications.find((a) => a.ref === ref);
+  let now = new Date().toISOString();
+  let appendedNote: ApplicantRecord["notes"][number] | null = null;
+
+  if (isSupabaseConfigured()) {
+    try {
+      const res = await fetch("/api/admin/update-applicant-profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          ref,
+          affiliation: cleanAffiliation,
+          position: cleanPosition,
+          editor,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        unchanged?: boolean;
+        error?: string;
+        updatedAt?: string;
+        note?: ApplicantRecord["notes"][number];
+      };
+      if (!res.ok || !data.ok) {
+        return {
+          ok: false,
+          error: data.error || "ไม่สามารถบันทึกการแก้ไขข้อมูลได้",
+        };
+      }
+      if (data.unchanged) {
+        return { ok: true, unchanged: true };
+      }
+      if (data.updatedAt) now = data.updatedAt;
+      if (data.note) appendedNote = data.note;
+    } catch {
+      return {
+        ok: false,
+        error: "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อบันทึกข้อมูลได้ กรุณาลองใหม่อีกครั้ง",
+      };
+    }
+  } else if (current) {
+    const auditText = buildAffiliationChangeAuditNote(
+      { affiliation: current.affiliation || "", position: current.position || "" },
+      { affiliation: cleanAffiliation, position: cleanPosition }
+    );
+    if (!auditText) {
+      return { ok: true, unchanged: true };
+    }
+    appendedNote = {
+      id: `${ref}-note-${Date.now()}`,
+      at: now,
+      author: editor,
+      kind: "note",
+      text: auditText,
+    };
+  }
+
+  state = {
+    applications: state.applications.map((item) =>
+      item.ref === ref
+        ? {
+            ...item,
+            affiliation: cleanAffiliation,
+            position: cleanPosition,
+            updatedAt: now,
+            notes: appendedNote
+              ? [...item.notes, appendedNote]
+              : item.notes,
+          }
+        : item
+    ),
+    revision: state.revision + 1,
+  };
+  persist();
+  emit();
+  return { ok: true };
 }
 
 export function addApplicationNote(

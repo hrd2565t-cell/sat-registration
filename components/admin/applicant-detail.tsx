@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useMemo, useSyncExternalStore } from "react";
 import { AiVerdictBadge } from "@/components/admin/ai-verdict-badge";
 import { DocumentPreviewDialog } from "@/components/admin/document-preview-dialog";
 import { DeleteApplicantDialog } from "@/components/admin/delete-applicant-dialog";
@@ -21,6 +21,7 @@ import {
   isArchivedDocument,
   promoteReserveToApproved,
   reviewApplication,
+  updateApplicationProfile,
   useApplication,
   useApplications,
   useApplicationsCloudLoaded,
@@ -32,7 +33,22 @@ import { getDocumentFromStorage } from "@/lib/document-storage";
 import { resolveSupabaseDocumentUrl } from "@/lib/supabase/sync";
 import { useAlumniStore, addTrainee } from "@/lib/alumni-store";
 import { useCourses } from "@/lib/courses-store";
-import { TARGET_GROUPS, getCourseFiscalYear, getTargetGroupKey } from "@/lib/courses";
+import { useNationalAssociationsStore } from "@/lib/associations-store";
+import { AssociationAutocompleteInput } from "@/components/register/association-autocomplete-input";
+import {
+  AFFILIATION_GROUP_OPTIONS,
+  buildAffiliationSuggestions,
+  formatFullAffiliation,
+  getSubAffiliationFieldMeta,
+  parseAffiliationString,
+  type AffiliationGroupOption,
+} from "@/lib/affiliation-helpers";
+import {
+  TARGET_GROUPS,
+  getCourseFiscalYear,
+  getTargetGroupKey,
+  isAffiliationAllowedForCourse,
+} from "@/lib/courses";
 import { auditApplicantDocuments } from "@/lib/document-checklist";
 
 const emptySubscribe = () => () => {};
@@ -214,6 +230,7 @@ export function ApplicantDetail({
   const cloudLoaded = useApplicationsCloudLoaded();
   const { courses } = useCourses();
   const { trainees } = useAlumniStore();
+  const { associations: nationalAssociations } = useNationalAssociationsStore();
   const router = useRouter();
   const mounted = useMounted();
   const [decision, setDecision] = useState<ReviewDecision | null>(null);
@@ -223,6 +240,88 @@ export function ApplicantDetail({
   const [note, setNote] = useState("");
   const [notice, setNotice] = useState("");
   const [copied, setCopied] = useState(false);
+
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [editAffGroup, setEditAffGroup] = useState<AffiliationGroupOption>(
+    "การกีฬาแห่งประเทศไทย"
+  );
+  const [editSubAffiliation, setEditSubAffiliation] = useState("");
+  const [editPosition, setEditPosition] = useState("");
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileEditError, setProfileEditError] = useState("");
+  const isSavingProfileRef = useRef(false);
+
+  const subAffiliationSuggestions = useMemo(
+    () => buildAffiliationSuggestions(editAffGroup, nationalAssociations),
+    [editAffGroup, nationalAssociations]
+  );
+
+  const subAffiliationMeta = useMemo(
+    () => getSubAffiliationFieldMeta(editAffGroup),
+    [editAffGroup]
+  );
+
+  const handleOpenProfileEdit = () => {
+    if (!applicant) return;
+    if (isEditingProfile) {
+      setIsEditingProfile(false);
+      setProfileEditError("");
+      return;
+    }
+    const parsed = parseAffiliationString(applicant.affiliation);
+    setEditAffGroup(parsed.group);
+    setEditSubAffiliation(parsed.subAffiliation);
+    setEditPosition(applicant.position || "");
+    setProfileEditError("");
+    setIsEditingProfile(true);
+  };
+
+  const handleSaveProfileEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!applicant || isSavingProfileRef.current) return;
+
+    const trimmedSub = editSubAffiliation.trim();
+    const trimmedPos = editPosition.trim();
+
+    if (subAffiliationMeta.required && !trimmedSub) {
+      setProfileEditError(`กรุณา${subAffiliationMeta.label}`);
+      return;
+    }
+    if (!trimmedPos) {
+      setProfileEditError("กรุณาระบุตำแหน่งของผู้สมัคร");
+      return;
+    }
+
+    const fullAffiliation = formatFullAffiliation(editAffGroup, trimmedSub);
+    isSavingProfileRef.current = true;
+    setIsSavingProfile(true);
+    setProfileEditError("");
+
+    try {
+      const res = await updateApplicationProfile(
+        applicant.ref,
+        {
+          affiliation: fullAffiliation,
+          position: trimmedPos,
+        },
+        adminUser.name
+      );
+      if (!res.ok) {
+        setProfileEditError(res.error || "ไม่สามารถบันทึกการแก้ไขข้อมูลได้");
+        return;
+      }
+      setIsEditingProfile(false);
+      setNotice(
+        res.unchanged
+          ? "ข้อมูลสังกัดและตำแหน่งไม่มีการเปลี่ยนแปลง"
+          : "บันทึกการแก้ไขสังกัดและตำแหน่งเรียบร้อยแล้ว"
+      );
+      window.setTimeout(() => setNotice(""), 4000);
+    } finally {
+      isSavingProfileRef.current = false;
+      setIsSavingProfile(false);
+    }
+  };
 
   // Queue navigation in review mode
   const pendingQueue = useMemo(
@@ -687,7 +786,166 @@ export function ApplicantDetail({
         <div className="min-w-0 space-y-3">
           {/* Section 1: ข้อมูลผู้สมัคร */}
           <section className="rounded-lg border border-[#e3e6ea] bg-white p-4 shadow-[0_1px_3px_rgba(16,24,40,0.05)]">
-            <SectionTitle title="ข้อมูลผู้สมัคร" />
+            <SectionTitle
+              title="ข้อมูลผู้สมัคร"
+              action={
+                <button
+                  type="button"
+                  onClick={handleOpenProfileEdit}
+                  className="inline-flex h-7 items-center gap-1 rounded-[5px] border border-[#cbd5e1] bg-white px-2.5 text-[11px] font-semibold text-[#1e3a8a] transition-colors hover:bg-[#eff6ff] cursor-pointer"
+                >
+                  <span>{isEditingProfile ? "✕" : "✏️"}</span>
+                  <span>
+                    {isEditingProfile ? "ปิดการแก้ไข" : "แก้ไขสังกัด / ตำแหน่ง"}
+                  </span>
+                </button>
+              }
+            />
+
+            {isEditingProfile && (
+              <form
+                onSubmit={handleSaveProfileEdit}
+                className="mt-3 space-y-3 rounded-lg border border-[#bfdbfe] bg-[#f8fbff] p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dbeafe] pb-2">
+                  <p className="text-[12px] font-bold text-[#1e3a8a]">
+                    ✏️ แก้ไขสังกัดและตำแหน่งผู้สมัคร (Admin)
+                  </p>
+                  <span className="text-[10.5px] text-[#475569]">
+                    ระบบจะบันทึกประวัติการแก้ไขไว้ในบันทึกเจ้าหน้าที่อัตโนมัติ
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11.5px] font-semibold text-[#1e3a8a]">
+                      กลุ่มหน่วยงาน (5 กลุ่มหลัก) *
+                    </label>
+                    <select
+                      value={editAffGroup}
+                      onChange={(e) => {
+                        setEditAffGroup(e.target.value as AffiliationGroupOption);
+                        setEditSubAffiliation("");
+                        setProfileEditError("");
+                      }}
+                      className="h-9 w-full rounded-[6px] border border-[#cbd5e1] bg-white px-2.5 text-[12px] font-medium text-[#111827] focus:border-[#1e3a8a] focus:outline-hidden"
+                    >
+                      {AFFILIATION_GROUP_OPTIONS.map((grp) => (
+                        <option key={grp} value={grp}>
+                          {grp}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11.5px] font-semibold text-[#1e3a8a]">
+                      ตำแหน่ง *
+                    </label>
+                    <input
+                      type="text"
+                      value={editPosition}
+                      onChange={(e) => {
+                        setEditPosition(e.target.value);
+                        if (profileEditError) setProfileEditError("");
+                      }}
+                      placeholder="เช่น ผู้ฝึกสอน, เลขาธิการสมาคมฯ, นักพัฒนาการกีฬา"
+                      className="h-9 w-full rounded-[6px] border border-[#cbd5e1] bg-white px-2.5 text-[12px] text-[#111827] focus:border-[#1e3a8a] focus:outline-hidden"
+                    />
+                  </div>
+                </div>
+
+                {currentCourse &&
+                  !isAffiliationAllowedForCourse(editAffGroup, currentCourse) && (
+                    <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                      ⚠️ กลุ่มเป้าหมาย <strong>{editAffGroup}</strong> มีโควตา 0 คนในหลักสูตรนี้ (แอดมินยังสามารถบันทึกแก้ไขได้ตามดุลยพินิจ)
+                    </div>
+                  )}
+
+                <div>
+                  {subAffiliationSuggestions ? (
+                    <AssociationAutocompleteInput
+                      id="admin-edit-sub-affiliation"
+                      label={subAffiliationMeta.label}
+                      required={subAffiliationMeta.required}
+                      placeholder={subAffiliationMeta.placeholder}
+                      value={editSubAffiliation}
+                      onChange={(val) => {
+                        setEditSubAffiliation(val);
+                        if (profileEditError) setProfileEditError("");
+                      }}
+                      suggestions={subAffiliationSuggestions}
+                      listTitle={
+                        editAffGroup === "สมาคมกีฬาแห่งประเทศไทย"
+                          ? `รายชื่อสมาคมกีฬาแห่งประเทศไทย (${subAffiliationSuggestions.length} สมาคม)`
+                          : `รายชื่อสมาคมกีฬาแห่งจังหวัด (${subAffiliationSuggestions.length} จังหวัด)`
+                      }
+                    />
+                  ) : (
+                    <>
+                      <label
+                        htmlFor="admin-edit-sub-affiliation"
+                        className="mb-1 block text-[11.5px] font-semibold text-[#1e3a8a]"
+                      >
+                        {subAffiliationMeta.label}{" "}
+                        {subAffiliationMeta.required ? "*" : ""}
+                      </label>
+                      <input
+                        id="admin-edit-sub-affiliation"
+                        type="text"
+                        value={editSubAffiliation}
+                        onChange={(e) => {
+                          setEditSubAffiliation(e.target.value);
+                          if (profileEditError) setProfileEditError("");
+                        }}
+                        placeholder={subAffiliationMeta.placeholder}
+                        className="h-9 w-full rounded-[6px] border border-[#cbd5e1] bg-white px-2.5 text-[12px] text-[#111827] focus:border-[#1e3a8a] focus:outline-hidden"
+                      />
+                    </>
+                  )}
+                  <p className="mt-1 text-[10.5px] text-[#64748b]">
+                    {subAffiliationMeta.helper}
+                  </p>
+                </div>
+
+                <div className="rounded-md bg-white/80 px-3 py-2 text-[11px] text-[#334155] border border-[#e2e8f0]">
+                  <span className="font-semibold text-[#64748b]">
+                    ตัวอย่างสังกัดที่จะบันทึก:
+                  </span>{" "}
+                  <span className="font-bold text-[#1e3a8a]">
+                    {formatFullAffiliation(editAffGroup, editSubAffiliation) || "-"}
+                  </span>
+                </div>
+
+                {profileEditError && (
+                  <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700">
+                    ⚠️ {profileEditError}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isSavingProfile}
+                    onClick={() => {
+                      setIsEditingProfile(false);
+                      setProfileEditError("");
+                    }}
+                    className="h-8 rounded-[5px] border border-[#cbd5e1] bg-white px-3 text-[11px] font-semibold text-[#475569] hover:bg-[#f8fafc] cursor-pointer disabled:opacity-50"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingProfile}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-[5px] bg-[#1e3a8a] px-4 text-[11px] font-semibold text-white hover:bg-[#1e40af] cursor-pointer disabled:opacity-50"
+                  >
+                    {isSavingProfile ? "กำลังบันทึก..." : "บันทึกการแก้ไข"}
+                  </button>
+                </div>
+              </form>
+            )}
+
             <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
               <Field label="ชื่อ-นามสกุล" value={applicant.name} />
               <Field

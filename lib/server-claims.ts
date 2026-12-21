@@ -7,10 +7,12 @@ import type { Json } from "./supabase/types";
 
 export interface ServerProfileClaim {
   id: string;
+  requestType?: "identity_claim" | "affiliation_change";
   traineeId: string;
   traineePersonnelId: string;
   traineeName: string;
   currentAffiliation: string;
+  currentAffiliationGroup?: string;
   currentCourseTitle: string;
   latestYearBE?: number;
   totalCoursesCount?: number;
@@ -19,6 +21,8 @@ export interface ServerProfileClaim {
   phone: string;
   email?: string;
   newAffiliation?: string;
+  newAffiliationGroup?: string;
+  phoneMatchesRecord?: boolean;
   note?: string;
   idCardPhotoUrl?: string;
   idCardPhotoName?: string;
